@@ -2,10 +2,11 @@
 //! button the user has to click. Approvals are made nowhere else.
 
 use super::dupes::DupesView;
-use super::{danger, items, size, warn};
+use super::{items, size, warn};
 use crate::app::{DeleteJob, Scanned};
-use eframe::egui::{self, RichText, Ui};
-use rusty_cleanup_core::delete::{Approval, BinApproval, Mode, Outcome};
+use crate::theme::{bold, bold_font, destructive, padded, palette, primary};
+use eframe::egui::{self, RichText, Role, Stroke, Ui, WidgetInfo};
+use rusty_cleanup_core::delete::{Approval, BinApproval, Listed, Mode, Outcome};
 use rusty_cleanup_core::marks::Marks;
 use rusty_cleanup_core::platform::BinInfo;
 use rusty_cleanup_core::{NodeId, format};
@@ -64,8 +65,9 @@ impl DeleteDialog {
     }
 
     pub fn show(&mut self, ctx: &egui::Context, bin: Option<BinInfo>) -> Answer {
-        let shown = egui::Modal::new(egui::Id::unique("delete")).show(ctx, |ui| {
-            ui.set_width(620.0);
+        let frame = egui::Frame::popup(&ctx.global_style()).corner_radius(12).inner_margin(24);
+        let shown = egui::Modal::new(egui::Id::unique("delete")).frame(frame).show(ctx, |ui| {
+            ui.set_width(580.0);
             match self {
                 DeleteDialog::Review { items, lost, mode, asking_again } => review(ui, items, lost, mode, asking_again),
                 DeleteDialog::Running(job) => running(ui, job),
@@ -87,20 +89,20 @@ fn review(ui: &mut Ui, list: &[Item], lost: &[String], mode: &mut Mode, asking_a
     let count = items(list.len());
 
     if *asking_again {
-        ui.heading(format!("Delete {count} forever?"));
+        ui.label(bold(format!("Delete {count} forever?")).size(19.0));
         ui.label(format!("{total} will be erased. This can't be undone, and nothing goes to the Recycle Bin."));
         item_list(ui, list, 220.0);
         let mut go = false;
-        ui.horizontal(|ui| {
+        buttons(ui, |ui| {
+            go = ui.add(destructive("Delete forever")).clicked();
             if ui.button("Go back").clicked() {
                 *asking_again = false;
             }
-            go = ui.button(RichText::new("Delete forever").color(danger(ui))).clicked();
         });
         return if go { approve(list, *mode) } else { Answer::None };
     }
 
-    ui.heading(format!("Delete {count}, {total}?"));
+    ui.label(bold(format!("Delete {count}, {total}?")).size(19.0));
     item_list(ui, list, 300.0);
     if !lost.is_empty() {
         let names = lost.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
@@ -108,55 +110,101 @@ fn review(ui: &mut Ui, list: &[Item], lost: &[String], mode: &mut Mode, asking_a
         warn(ui, format!("You marked every copy of: {names}{more}. No copy will be left."));
     }
     ui.add_space(4.0);
-    ui.radio_value(mode, Mode::RecycleBin, "Move to the Recycle Bin. You can restore them; space is freed once you empty it.");
-    ui.radio_value(mode, Mode::Permanent, "Delete permanently. Frees the space now, can't be undone.");
-    ui.add_space(4.0);
+    let bin = "You can restore them. The space is freed once you empty the bin.";
+    choice(ui, mode, Mode::RecycleBin, "Move to the Recycle Bin", bin);
+    choice(ui, mode, Mode::Permanent, "Delete permanently", "Frees the space now. Can't be undone.");
     let mut answer = Answer::None;
-    ui.horizontal(|ui| {
-        if ui.button("Cancel").clicked() {
-            answer = Answer::Close;
-        }
+    buttons(ui, |ui| {
         match mode {
             Mode::RecycleBin => {
-                if ui.button("Move to Recycle Bin").clicked() {
+                if ui.add(primary("Move to Recycle Bin")).clicked() {
                     answer = approve(list, *mode);
                 }
             }
             Mode::Permanent => {
-                if ui.button(RichText::new("Delete permanently…").color(danger(ui))).clicked() {
+                if ui.add(destructive("Delete permanently…")).clicked() {
                     *asking_again = true;
                 }
             }
+        }
+        if ui.button("Cancel").clicked() {
+            answer = Answer::Close;
         }
     });
     answer
 }
 
+/// One of the ways to delete, as a card to pick.
+fn choice(ui: &mut Ui, mode: &mut Mode, this: Mode, title: &str, text: &str) {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 54.0), egui::Sense::click());
+    let chosen = *mode == this;
+    r.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, chosen, format!("{title}. {text}")));
+    let (p, painter) = (palette(ui), ui.painter());
+    if r.hovered() || r.has_focus() {
+        painter.rect_filled(rect, 8.0, p.hover);
+    }
+    let line = if chosen { Stroke::new(1.5, p.accent) } else { Stroke::new(1.0, p.line) };
+    painter.rect_stroke(rect, 8.0, line, egui::StrokeKind::Inside);
+    let dot = rect.left_center() + egui::vec2(20.0, 0.0);
+    painter.circle_stroke(dot, 7.0, Stroke::new(1.5, if chosen { p.accent } else { p.weak }));
+    if chosen {
+        painter.circle_filled(dot, 3.5, p.accent);
+    }
+    let at = rect.left_center() + egui::vec2(38.0, 0.0);
+    let put = |dy: f32, text: &str, font: egui::FontId, color| {
+        painter.text(at + egui::vec2(0.0, dy), egui::Align2::LEFT_CENTER, text, font, color);
+    };
+    put(-9.0, title, bold_font(13.5), p.text);
+    put(10.0, text, egui::FontId::proportional(12.0), p.weak);
+    if r.clicked() {
+        *mode = this;
+    }
+}
+
+/// The row of buttons at the end of a dialog, the main one on the right.
+fn buttons(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    ui.add_space(14.0);
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 32.0),
+        egui::Layout::right_to_left(egui::Align::Center),
+        add,
+    );
+}
+
 /// The user clicked the final button while looking at `list`.
 fn approve(list: &[Item], mode: Mode) -> Answer {
-    let approval = Approval::given_by_user(list.iter().map(|i| i.path.clone()).collect(), mode);
+    let approval = Approval::given_by_user(list.iter().map(|i| Listed { path: i.path.clone(), size: i.size }).collect(), mode);
     Answer::Delete { approval, items: list.to_vec(), mode }
 }
 
 fn item_list(ui: &mut Ui, list: &[Item], height: f32) {
-    egui::ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
-        for i in list {
-            ui.horizontal(|ui| {
-                ui.add_sized([76.0, 18.0], egui::Label::new(RichText::new(size(i.size)).monospace()));
-                ui.add(egui::Label::new(i.path.display().to_string()).truncate());
-            });
-            if let Some(note) = &i.note {
-                ui.indent(i.node, |ui| ui.weak(note));
+    ui.add_space(8.0);
+    padded(palette(ui).side, 14, 10).corner_radius(8).show(ui, |ui| {
+        egui::ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+            for i in list {
+                let right = egui::Layout::right_to_left(egui::Align::Center);
+                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 22.0), right, |ui| {
+                    ui.add_space(10.0);
+                    ui.weak(size(i.size));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(i.path.display().to_string()).truncate());
+                    });
+                });
+                if let Some(note) = &i.note {
+                    ui.weak(RichText::new(note).small());
+                }
             }
-        }
+        });
     });
+    ui.add_space(8.0);
 }
 
 fn running(ui: &mut Ui, job: &DeleteJob) -> Answer {
-    ui.heading(match job.mode {
+    let title = match job.mode {
         Mode::RecycleBin => "Moving to the Recycle Bin…",
         Mode::Permanent => "Deleting…",
-    });
+    };
+    ui.label(bold(title).size(19.0));
     ui.horizontal(|ui| {
         ui.spinner();
         ui.label(format!("{} of {} done", job.outcomes.len(), items(job.items.len())));
@@ -177,16 +225,20 @@ fn running(ui: &mut Ui, job: &DeleteJob) -> Answer {
 fn done(ui: &mut Ui, list: &[Item], outcomes: &[Outcome], mode: Mode) -> Answer {
     let gone = outcomes.iter().filter(|o| o.gone).count();
     let moved: u64 = list.iter().zip(outcomes).filter(|(_, o)| o.gone).map(|(i, _)| i.size).sum();
-    ui.heading(match mode {
+    let title = match mode {
         Mode::RecycleBin => format!("Moved {} to the Recycle Bin, {}", items(gone), size(moved)),
         Mode::Permanent => format!("Deleted {}, {}", items(gone), size(moved)),
-    });
+    };
+    ui.label(bold(title).size(19.0));
     if mode == Mode::RecycleBin && gone > 0 {
         ui.label("The space is freed once you empty the Recycle Bin.");
     }
     let skipped = list.len() - outcomes.len();
     if skipped > 0 {
         ui.label(format!("Stopped before {} could be handled.", items(skipped)));
+    }
+    if let Some(why) = outcomes.iter().find_map(|o| o.not_logged.as_ref()) {
+        warn(ui, format!("Not everything could be written to the history: {why}"));
     }
     let failed: usize = outcomes.iter().map(|o| o.failure_count).sum();
     if failed > 0 {
@@ -202,24 +254,30 @@ fn done(ui: &mut Ui, list: &[Item], outcomes: &[Outcome], mode: Mode) -> Answer 
             }
         });
     }
-    if ui.button("Close").clicked() { Answer::Close } else { Answer::None }
+    let mut answer = Answer::None;
+    buttons(ui, |ui| {
+        if ui.add(primary("Close")).clicked() {
+            answer = Answer::Close;
+        }
+    });
+    answer
 }
 
 fn empty_bin(ui: &mut Ui, drive: &std::path::Path, bin: Option<BinInfo>) -> Answer {
     let bin = bin.unwrap_or_default();
-    ui.heading(format!("Empty the Recycle Bin of {}?", drive.display()));
+    ui.label(bold(format!("Empty the Recycle Bin of {}?", drive.display())).size(19.0));
     ui.label(format!(
         "{}, {}, will be erased, including things other programs put there. This can't be undone.",
         items(bin.items as usize),
         size(bin.bytes)
     ));
     let mut answer = Answer::None;
-    ui.horizontal(|ui| {
+    buttons(ui, |ui| {
+        if ui.add(destructive("Empty Recycle Bin")).clicked() {
+            answer = Answer::EmptyBin(BinApproval::bin_given_by_user(drive.to_path_buf()));
+        }
         if ui.button("Cancel").clicked() {
             answer = Answer::Close;
-        }
-        if ui.button(RichText::new("Empty Recycle Bin").color(danger(ui))).clicked() {
-            answer = Answer::EmptyBin(BinApproval::bin_given_by_user(drive.to_path_buf()));
         }
     });
     answer
@@ -231,6 +289,7 @@ mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use rusty_cleanup_core::delete::{DeleteProgress, run};
+    use rusty_cleanup_core::history::Log;
 
     struct State {
         dialog: DeleteDialog,
@@ -245,6 +304,7 @@ mod tests {
         Harness::new_ui_state(
             |ui, s: &mut State| {
                 let ctx = ui.ctx().clone();
+                crate::theme::install(&ctx);
                 match s.dialog.show(&ctx, None) {
                     Answer::None => {}
                     a => s.answers.push(a),
@@ -301,6 +361,7 @@ mod tests {
 
         let mut h = harness(file.clone());
         click(&mut h, "Delete permanently. Frees");
+        assert!(matches!(h.state().dialog, DeleteDialog::Review { mode: Mode::Permanent, .. }));
         assert!(h.state().answers.is_empty());
         click(&mut h, "Delete permanently…");
         assert!(h.state().answers.is_empty(), "one click must not be enough");
@@ -312,7 +373,7 @@ mod tests {
         let answer = h.state_mut().answers.pop();
         let Some(Answer::Delete { approval, mode: Mode::Permanent, .. }) = answer else { panic!() };
         assert!(file.exists(), "the dialog itself deletes nothing");
-        run(approval, &DeleteProgress::default(), |o| assert!(o.gone));
+        run(approval, &Log::new(Some(dir.path())), &DeleteProgress::default(), |o| assert!(o.gone));
         assert!(!file.exists());
     }
 

@@ -1,4 +1,4 @@
-use super::{ROW, file_table, item_menu, number, size, utc_offset, warn};
+use super::{HEAD, ROW, file_table, item_menu, number, size, utc_offset, warn};
 use crate::app::{Action, Scanned};
 use eframe::egui::{self, Ui};
 use egui_extras::{Column, TableBuilder};
@@ -64,17 +64,16 @@ impl GrowthView {
         }
 
         let total: i64 = rows.iter().map(|r| r.delta).sum();
-        ui.label(format!("{} in total between the two scans. The rows add up to that.", format::delta(total)));
+        ui.weak(format!("{} in total between the two scans. The rows add up to that.", format::delta(total)));
         TableBuilder::new(ui)
             .id_salt("growth")
-            .striped(true)
             .auto_shrink(false)
             .sense(egui::Sense::click())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::exact(90.0))
+            .column(Column::exact(104.0))
             .column(Column::exact(64.0))
             .column(Column::remainder().clip(true))
-            .header(ROW, |mut h| {
+            .header(HEAD, |mut h| {
                 for title in ["Change", "", "Where"] {
                     h.col(|ui| super::heading(ui, title));
                 }

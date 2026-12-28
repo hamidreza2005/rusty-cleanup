@@ -1,5 +1,5 @@
 use super::treemap::TreemapView;
-use super::{ROW, badge, bar, item_menu, mark_box, number, size};
+use super::{ARROW, HEAD, ROW, arrow, badge, bar, item_menu, mark_box, number, size};
 use crate::app::{Action, Scanned};
 use eframe::egui::{self, Key, RichText, Ui};
 use egui_extras::{Column, TableBuilder};
@@ -89,29 +89,33 @@ impl FoldersView {
         if self.treemap {
             egui::Panel::right("map")
                 .resizable(true)
-                .default_size(ui.available_width() * 0.5)
+                .default_size(ui.available_width() * 0.42)
                 .min_size(200.0)
+                .show_separator_line(false)
+                .frame(egui::Frame::new().inner_margin(egui::Margin { left: 16, ..Default::default() }))
                 .show(ui, |ui| self.map.show(ui, data, marks, self.selected, actions));
         }
         egui::CentralPanel::no_frame().show(ui, |ui| {
-            ui.checkbox(&mut self.treemap, "Show map");
             self.table(ui, data, marks, actions);
         });
     }
 
     fn table(&mut self, ui: &mut Ui, data: &Scanned, marks: &Marks, actions: &mut Vec<Action>) {
+        // Next to a wide map, the name matters more than the date.
+        let dates = ui.available_width() > 520.0;
         let mut table = TableBuilder::new(ui)
             .id_salt("folders")
-            .striped(true)
             .auto_shrink(false)
             .sense(egui::Sense::click())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::exact(22.0))
+            .column(Column::exact(24.0))
             .column(Column::remainder().at_least(120.0).clip(true))
+            .column(Column::exact(60.0))
             .column(Column::exact(80.0))
-            .column(Column::exact(80.0))
-            .column(Column::exact(76.0))
-            .column(Column::exact(84.0));
+            .column(Column::exact(76.0));
+        if dates {
+            table = table.column(Column::exact(80.0));
+        }
         if std::mem::take(&mut self.scroll_to_selected)
             && let Some(at) = self.rows.iter().position(|r| Some(r.id) == self.selected)
         {
@@ -119,8 +123,8 @@ impl FoldersView {
         }
         let mut toggled = None;
         table
-            .header(ROW, |mut h| {
-                for title in ["", "Name", "Share", "Size", "Files", "Changed"] {
+            .header(HEAD, |mut h| {
+                for title in ["", "Name", "Share", "Size", "Files", "Changed"].into_iter().take(5 + usize::from(dates)) {
                     h.col(|ui| super::heading(ui, title));
                 }
             })
@@ -135,7 +139,7 @@ impl FoldersView {
                         }
                     });
                     row.col(|ui| {
-                        ui.add_space(f32::from(depth) * 14.0);
+                        ui.add_space(f32::from(depth) * 16.0);
                         if has_children {
                             if arrow(ui, self.expanded.contains(&id)).clicked() {
                                 toggled = Some(id);
@@ -170,9 +174,11 @@ impl FoldersView {
                     });
                     number(&mut row, size(node.alloc));
                     number(&mut row, if node.is_dir() { format::count(node.files.into()) } else { String::new() });
-                    row.col(|ui| {
-                        ui.weak(super::date(node.modified));
-                    });
+                    if dates {
+                        row.col(|ui| {
+                            ui.weak(super::date(node.modified));
+                        });
+                    }
                     let r = row.response();
                     if r.clicked() {
                         actions.push(Action::Select(id));
@@ -216,22 +222,4 @@ impl FoldersView {
             }
         }
     }
-}
-
-const ARROW: f32 = 14.0;
-
-/// Drawn rather than typed, so it doesn't depend on a font having the symbol.
-fn arrow(ui: &mut Ui, open: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(ARROW), egui::Sense::click());
-    let c = rect.center();
-    let (a, b) = (4.5, 3.0);
-    let points = if open {
-        [egui::vec2(-a, -b), egui::vec2(a, -b), egui::vec2(0.0, b)]
-    } else {
-        [egui::vec2(-b, -a), egui::vec2(b, 0.0), egui::vec2(-b, a)]
-    };
-    let color = ui.style().interact(&response).text_color();
-    let points = points.iter().map(|&p| c + p).collect();
-    ui.painter().add(egui::Shape::convex_polygon(points, color, egui::Stroke::NONE));
-    response.accessible_name(if open { "Close folder" } else { "Open folder" })
 }

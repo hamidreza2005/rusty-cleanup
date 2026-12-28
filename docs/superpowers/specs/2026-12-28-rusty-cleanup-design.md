@@ -127,3 +127,9 @@ Each ends with a working app and a commit. Core code is written test-first.
 - Full C: scan: record time and memory; sanity-check against the session's numbers (`AppData` ≈ 164 GB, `Documents` ≈ 139 GB, `Windows` ≈ 51 GB) and that the pip cache, `pagefile.sys` and the WSL disk land in the right suggestion lists.
 - Delete test on a scratch folder only: Recycle Bin (confirm it appears in the bin and can be restored) and permanent; confirm a protected path is refused and a locked file is reported, not hidden.
 - Two scans of a scratch folder with a file added between them show up in Growth; two copies of a file show up in Duplicates and a hard link does not.
+
+## Added after phase 1: history and a new look (2026-12-29)
+
+**History.** `core/src/history.rs` keeps `deletions.jsonl` in the app's folder, one JSON record per line, only ever added to. `delete::run` and `delete::empty_bin` write it themselves, so nothing can be deleted without passing the log: one line before an item is touched, one with the result. A first line without a second shows up as "Interrupted". A log that can't be written is reported but doesn't stop a deletion the user approved, because a full disk is a normal reason to use this app.
+
+**Look.** Modern and minimal: a sidebar with drives, pages and the Recycle Bin; one titled page at a time; neutral colours with one accent; the system's own font. The bar with the delete list only appears once something is marked. The rules around deleting are unchanged.

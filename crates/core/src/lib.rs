@@ -6,6 +6,7 @@ pub mod delete;
 pub mod drives;
 pub mod dupes;
 pub mod format;
+pub mod history;
 pub mod marks;
 pub mod platform;
 pub mod rules;

@@ -1,11 +1,14 @@
 //! State, background jobs, and the one place where things users ask for happen.
 
+use crate::theme;
 use crate::views::delete_dialog::{DeleteDialog, Item};
+use crate::views::sidebar::Sidebar;
 use crate::views::{self, dupes::DupesView, folders::FoldersView, growth::GrowthView, largest::LargestView};
 use eframe::egui;
 use rusty_cleanup_core::delete::{self, Approval, BinApproval, DeleteProgress, Mode, Outcome};
 use rusty_cleanup_core::drives::{self, Drive};
 use rusty_cleanup_core::dupes::{self, DupeGroup, DupeProgress};
+use rusty_cleanup_core::history::{Entry as Deletion, Log};
 use rusty_cleanup_core::marks::Marks;
 use rusty_cleanup_core::platform::{self, BinInfo};
 use rusty_cleanup_core::rules::{self, Finding, Verdict};
@@ -44,6 +47,7 @@ pub enum Action {
     StopDupes,
     AskEmptyBin,
     RestartElevated,
+    DismissNotice,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -54,6 +58,7 @@ pub enum Tab {
     Suggestions,
     Growth,
     Dupes,
+    History,
 }
 
 /// A finished scan and everything worked out from it.
@@ -158,6 +163,9 @@ pub struct App {
     bin: Option<BinInfo>,
     bin_job: Option<Receiver<(Option<BinInfo>, Option<String>)>>,
     notice: Option<String>,
+    log: Log,
+    /// What the log says, newest first.
+    history: Vec<Deletion>,
     folders: FoldersView,
     largest: LargestView,
     growth: GrowthView,
@@ -169,7 +177,10 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, data_dir: Option<PathBuf>, folder: Option<PathBuf>) -> Self {
         let settings: Settings =
             cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
+        theme::install(&cc.egui_ctx);
         let mut app = App {
+            log: Log::new(data_dir.as_deref()),
+            history: Vec::new(),
             snapshots: data_dir.map(|d| d.join("snapshots")),
             drives: drives::list(),
             elevated: platform::is_elevated(),
@@ -189,6 +200,7 @@ impl App {
             growth: GrowthView::default(),
             dupes: DupesView::new(settings.dupes_min_mb),
         };
+        app.refresh_history();
         app.refresh_bin(&cc.egui_ctx);
         if let Some(folder) = folder {
             app.start_scan(folder, &cc.egui_ctx);
@@ -196,9 +208,20 @@ impl App {
         app
     }
 
+    fn refresh_history(&mut self) {
+        match self.log.read() {
+            Ok(entries) => self.history = entries,
+            Err(e) => self.notice = Some(format!("The history can't be read: {e}")),
+        }
+    }
+
     fn start_scan(&mut self, root: PathBuf, ctx: &egui::Context) {
         if self.scan.is_some() {
             return;
+        }
+        // The result isn't on the History page, so don't stay there.
+        if self.tab == Tab::History {
+            self.tab = Tab::Folders;
         }
         self.drives = drives::list();
         let drive = self.drives.iter().find(|d| d.mount == root).cloned();
@@ -275,9 +298,9 @@ impl App {
             mode,
             results,
         }));
-        let ctx = ctx.clone();
+        let (ctx, log) = (ctx.clone(), self.log.clone());
         std::thread::spawn(move || {
-            delete::run(approval, &progress, |outcome| {
+            delete::run(approval, &log, &progress, |outcome| {
                 let look_again = !outcome.gone && outcome.path.is_dir();
                 let left = look_again.then(|| scan::scan_entry(&outcome.path, &Progress::default()).ok()).flatten();
                 let _ = tx.send((outcome, left));
@@ -292,10 +315,12 @@ impl App {
     fn start_empty_bin(&mut self, approval: BinApproval, ctx: &egui::Context) {
         let (tx, result) = channel();
         self.bin_job = Some(result);
-        let (ctx, drive) = (ctx.clone(), self.bin_drive());
+        let (ctx, drive, log) = (ctx.clone(), self.bin_drive(), self.log.clone());
         std::thread::spawn(move || {
-            let error = delete::empty_bin(approval).err();
-            let _ = tx.send((platform::recycle_bin_info(&drive), error));
+            let outcome = delete::empty_bin(approval, &log);
+            let error = outcome.error.map(|e| format!("The Recycle Bin could not be emptied: {e}"));
+            let not_logged = outcome.not_logged.map(|e| format!("This couldn't be written to the history: {e}"));
+            let _ = tx.send((platform::recycle_bin_info(&drive), error.or(not_logged)));
             ctx.request_repaint();
         });
     }
@@ -382,8 +407,9 @@ impl App {
             self.bin = info;
             self.bin_job = None;
             self.drives = drives::list();
-            if let Some(e) = error {
-                self.notice = Some(format!("The Recycle Bin could not be emptied: {e}"));
+            self.refresh_history();
+            if error.is_some() {
+                self.notice = error;
             }
         }
         self.poll_delete(ctx);
@@ -423,6 +449,7 @@ impl App {
         if finished {
             let Some(DeleteDialog::Running(job)) = self.dialog.take() else { return };
             self.dialog = Some(DeleteDialog::Done { items: job.items, outcomes: job.outcomes, mode: job.mode });
+            self.refresh_history();
             self.refresh_bin(ctx);
         }
     }
@@ -451,6 +478,7 @@ impl App {
                 }
             }
             Action::Copy(path) => ctx.copy_text(path.display().to_string()),
+            Action::DismissNotice => self.notice = None,
             Action::ClearMarks => self.marks.clear(),
             Action::AskEmptyBin => self.dialog = Some(DeleteDialog::EmptyBin { drive: self.bin_drive() }),
             Action::RestartElevated => match platform::relaunch_elevated() {
@@ -518,39 +546,93 @@ impl App {
         };
     }
 
-    fn top_bar(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        views::drives::show(ui, &self.drives, self.scan.as_ref(), self.data.as_deref(), self.elevated, actions);
-        if let Some(n) = &self.notice {
-            views::warn(ui, n.as_str());
-        }
+    fn sidebar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let side = Sidebar {
+            drives: &self.drives,
+            scanning: self.scan.is_some(),
+            elevated: self.elevated,
+            bin: self.bin,
+            bin_busy: self.bin_job.is_some(),
+        };
+        side.show(ui, &mut self.tab, actions);
     }
 
-    fn bottom_bar(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    /// What is on the delete list. Only there if something is.
+    fn marked_bar(&self, ui: &mut egui::Ui, data: &Scanned, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
-            match &self.data {
-                Some(d) if !self.marks.is_empty() => {
-                    let total = views::size(self.marks.total(&d.tree));
-                    ui.strong(format!("Marked: {} · {total}", views::items(self.marks.len())));
-                    if ui.button("Review and delete…").clicked() {
-                        actions.push(Action::Review);
-                    }
-                    if ui.button("Unmark all").clicked() {
-                        actions.push(Action::ClearMarks);
-                    }
-                }
-                _ => {
-                    ui.weak("Nothing marked. Tick items to put them on the delete list.");
-                }
-            }
+            ui.label(theme::bold(format!("{} marked", views::items(self.marks.len()))));
+            ui.weak(views::size(self.marks.total(&data.tree)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let Some(bin) = self.bin.filter(|b| b.items > 0) else { return };
-                if ui.add_enabled(self.bin_job.is_none(), egui::Button::new("Empty…")).clicked() {
-                    actions.push(Action::AskEmptyBin);
+                if ui.add(theme::primary("Review and delete…")).clicked() {
+                    actions.push(Action::Review);
                 }
-                ui.label(format!("Recycle Bin: {}", views::size(bin.bytes)))
-                    .on_hover_text("Recycled items keep using space until the bin is emptied.");
+                if ui.add(theme::quiet("Unmark all")).clicked() {
+                    actions.push(Action::ClearMarks);
+                }
             });
         });
+    }
+
+    fn page(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        if let Some(n) = &self.notice {
+            ui.horizontal(|ui| {
+                views::warn(ui, n.as_str());
+                if ui.add(theme::quiet("Dismiss")).clicked() {
+                    actions.push(Action::DismissNotice);
+                }
+            });
+        }
+        if self.tab == Tab::History {
+            title(ui, "History", |ui| {
+                if let Some(file) = self.log.file().filter(|_| !self.history.is_empty())
+                    && ui.button("Show log file").clicked()
+                {
+                    actions.push(Action::Reveal(file.to_path_buf()));
+                }
+            });
+            ui.weak("Everything you deleted with this app. The list stays on this computer.");
+            ui.add_space(10.0);
+            views::history::show(ui, &self.history, actions);
+            return;
+        }
+        let Some(data) = self.data.as_deref() else {
+            match &self.scan {
+                Some(job) => views::header::first_scan(ui, job, actions),
+                None => views::header::start(ui, &self.drives, actions),
+            }
+            return;
+        };
+        if let Some(job) = &self.scan {
+            views::header::next_scan(ui, job, actions);
+            ui.add_space(8.0);
+        }
+        let name = match self.tab {
+            Tab::Folders => "Folders",
+            Tab::Largest => "Largest files",
+            Tab::Suggestions => "Suggestions",
+            Tab::Growth => "Growth",
+            Tab::Dupes => "Duplicates",
+            Tab::History => "History",
+        };
+        title(ui, name, |ui| {
+            if self.tab == Tab::Folders {
+                ui.toggle_value(&mut self.folders.treemap, "Map");
+            }
+        });
+        views::header::summary(ui, data);
+        ui.add_space(10.0);
+        let marks = &self.marks;
+        match self.tab {
+            Tab::Folders => {
+                let keys = self.dialog.is_none();
+                self.folders.show(ui, data, marks, keys, actions);
+            }
+            Tab::Largest => self.largest.show(ui, data, marks, actions),
+            Tab::Suggestions => views::suggestions::show(ui, data, marks, actions),
+            Tab::Growth => self.growth.show(ui, data, marks, self.elevated, actions),
+            Tab::Dupes => self.dupes.show(ui, data, marks, self.dupe_job.as_ref(), actions),
+            Tab::History => {}
+        }
     }
 
     fn dialog(&mut self, ctx: &egui::Context) {
@@ -574,51 +656,22 @@ impl eframe::App for App {
         self.poll(&ctx);
         let mut actions = Vec::new();
 
-        egui::Panel::top("top").show(ui, |ui| {
-            ui.add_space(4.0);
-            self.top_bar(ui, &mut actions);
-            ui.add_space(4.0);
-        });
-        egui::Panel::bottom("bottom").show(ui, |ui| {
-            ui.add_space(4.0);
-            self.bottom_bar(ui, &mut actions);
-            ui.add_space(4.0);
-        });
-        egui::CentralPanel::default().show(ui, |ui| {
-            let Some(data) = self.data.as_deref() else {
-                ui.centered_and_justified(|ui| {
-                    ui.label(if self.scan.is_some() {
-                        "Scanning. This only reads folder listings and changes nothing."
-                    } else {
-                        "Pick a drive above, or scan a single folder.\nScanning changes nothing on your disk."
-                    });
-                });
-                return;
-            };
-            ui.horizontal(|ui| {
-                for (tab, name) in [
-                    (Tab::Folders, "Folders"),
-                    (Tab::Largest, "Largest files"),
-                    (Tab::Suggestions, "Suggestions"),
-                    (Tab::Growth, "Growth"),
-                    (Tab::Dupes, "Duplicates"),
-                ] {
-                    ui.selectable_value(&mut self.tab, tab, name);
-                }
-            });
-            ui.separator();
-            let marks = &self.marks;
-            match self.tab {
-                Tab::Folders => {
-                    let keys = self.dialog.is_none();
-                    self.folders.show(ui, data, marks, keys, &mut actions);
-                }
-                Tab::Largest => self.largest.show(ui, data, marks, &mut actions),
-                Tab::Suggestions => views::suggestions::show(ui, data, marks, &mut actions),
-                Tab::Growth => self.growth.show(ui, data, marks, self.elevated, &mut actions),
-                Tab::Dupes => self.dupes.show(ui, data, marks, self.dupe_job.as_ref(), &mut actions),
-            }
-        });
+        let p = theme::palette(ui);
+        egui::Panel::left("side")
+            .resizable(false)
+            .exact_size(224.0)
+            .show_separator_line(false)
+            .frame(theme::padded(p.side, 8, 16))
+            .show(ui, |ui| self.sidebar(ui, &mut actions));
+        if let Some(data) = self.data.as_deref().filter(|_| !self.marks.is_empty()) {
+            egui::Panel::bottom("marked")
+                .show_separator_line(false)
+                .frame(theme::padded(p.hover, 24, 12))
+                .show(ui, |ui| self.marked_bar(ui, data, &mut actions));
+        }
+        egui::CentralPanel::default()
+            .frame(theme::padded(p.page, 24, 18))
+            .show(ui, |ui| self.page(ui, &mut actions));
 
         self.dialog(&ctx);
         for a in actions {
@@ -638,6 +691,14 @@ impl eframe::App for App {
         };
         eframe::set_value(storage, eframe::APP_KEY, &settings);
     }
+}
+
+/// A page's name, with its controls at the far end.
+fn title(ui: &mut egui::Ui, name: &str, controls: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.label(theme::bold(name).size(21.0));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), controls);
+    });
 }
 
 /// Saves this scan for later and compares it with the one before it.
@@ -671,6 +732,7 @@ mod tests {
     use super::*;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
+    use rusty_cleanup_core::history::{How, Status};
     use std::fs;
 
     /// The whole app, scanning a small made-up folder.
@@ -698,7 +760,7 @@ mod tests {
             fs::write(path, vec![fill; size]).unwrap();
         }
         let (folder, data_dir) = (files.path().to_path_buf(), data.path().to_path_buf());
-        let mut builder = Harness::builder().with_size([1200.0, 760.0]).with_theme(theme);
+        let mut builder = Harness::builder().with_size([1240.0, 800.0]).with_theme(theme);
         if std::env::var_os("RC_SHOTS").is_some() {
             builder = builder.wgpu();
         }
@@ -785,6 +847,9 @@ mod tests {
         assert!(f.h.state().dialog.is_none());
         f.h.run_steps(20);
         assert_eq!(f.left().len(), FILES.len());
+        f.tab(Tab::History);
+        f.picture("history-empty");
+        assert!(f.h.state().history.is_empty(), "nothing deleted, nothing logged");
     }
 
     #[test]
@@ -794,7 +859,7 @@ mod tests {
         f.mark("rustproj/target");
         f.mark("photos/holiday.mp4");
         f.click("Review and delete…");
-        f.click("Delete permanently. Frees the space now, can't be undone.");
+        f.click("Delete permanently. Frees the space now. Can't be undone.");
         f.click("Delete permanently…");
         f.picture("really");
         assert_eq!(f.left().len(), FILES.len(), "nothing may go before the last click");
@@ -809,6 +874,33 @@ mod tests {
         assert!(app.marks.is_empty());
         let tree = &app.data.as_ref().unwrap().tree;
         assert_eq!(tree.node(Tree::ROOT).files, 5);
+
+        // Both are in the history, also after a restart.
+        f.click("History");
+        f.picture("history");
+        let saved = f.h.state().log.read().unwrap();
+        assert_eq!(saved, f.h.state().history);
+        let mut logged: Vec<_> = saved.iter().map(|e| (PathBuf::from(&e.path), e.how, e.status)).collect();
+        logged.sort_by(|a, b| a.0.cmp(&b.0));
+        let expected = ["photos/holiday.mp4", "rustproj/target"]
+            .map(|n| (f.files.path().join(n), How::Permanent, Status::Deleted));
+        assert_eq!(logged, expected);
+    }
+
+    #[test]
+    fn the_first_page_waits_for_a_click() {
+        let data = tempfile::tempdir().unwrap();
+        let data_dir = data.path().to_path_buf();
+        let mut builder = Harness::builder().with_size([1240.0, 800.0]).with_theme(egui::Theme::Dark);
+        if std::env::var_os("RC_SHOTS").is_some() {
+            builder = builder.wgpu();
+        }
+        let h = builder.build_eframe(move |cc| App::new(cc, Some(data_dir), None));
+        let mut f = Fixture { files: tempfile::tempdir().unwrap(), _data: data, h };
+        f.wait(|a| a.bin_job.is_none());
+        f.h.run_steps(10);
+        f.picture("start");
+        assert!(f.h.state().scan.is_none() && f.h.state().data.is_none());
     }
 
     #[test]
@@ -835,17 +927,23 @@ mod tests {
         let (files, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let data_dir = data.path().to_path_buf();
         let h = Harness::builder()
-            .with_size([1200.0, 760.0])
+            .with_size([1240.0, 800.0])
             .wgpu()
             .allow_missing_glyphs()
             .build_eframe(move |cc| App::new(cc, Some(data_dir), Some(root)));
         let mut f = Fixture { files, _data: data, h };
         let started = Instant::now();
+        let mut pictured = false;
         while f.h.state().data.is_none() {
             std::thread::sleep(Duration::from_millis(50));
             f.h.step();
+            if !pictured && started.elapsed() > Duration::from_secs(1) {
+                pictured = true;
+                f.picture("real-scanning");
+            }
         }
         println!("scan and analysis: {:?}", started.elapsed());
+        f.h.run_steps(5);
         for (tab, name) in [
             (Tab::Folders, "folders"),
             (Tab::Largest, "largest"),

@@ -1,6 +1,7 @@
 use super::largest::min_size_box;
-use super::{bar, item_menu, mark_box, size, warn};
+use super::{bar, item_menu, mark_box, rule, size, suggestions::WIDTH, warn};
 use crate::app::{Action, DupeJob, Scanned};
+use crate::theme::{bold, primary};
 use eframe::egui::{self, RichText, Ui};
 use rusty_cleanup_core::dupes::DupeGroup;
 use rusty_cleanup_core::marks::Marks;
@@ -33,7 +34,7 @@ impl DupesView {
             min_size_box(ui, "dupes-min", &mut self.min_mb, &[(1, "1 MB"), (10, "10 MB"), (100, "100 MB"), (1024, "1 GB")]);
             match job {
                 None => {
-                    if ui.button("Find duplicates").clicked() {
+                    if ui.add(primary("Find duplicates")).clicked() {
                         actions.push(Action::FindDupes(self.min_mb << 20));
                     }
                 }
@@ -71,6 +72,7 @@ impl DupesView {
             ui.weak(format!("{} files couldn't be read or changed since the scan.", format::count(self.unreadable)));
         }
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.set_max_width(ui.available_width().min(WIDTH));
             for (files, g) in present.iter().take(SHOW) {
                 ui.push_id(files[0], |ui| group(ui, data, marks, files, g, actions));
             }
@@ -98,15 +100,16 @@ fn spare(copies: usize, g: &DupeGroup) -> u64 {
 }
 
 fn group(ui: &mut Ui, data: &Scanned, marks: &Marks, files: &[NodeId], g: &DupeGroup, actions: &mut Vec<Action>) {
-    ui.separator();
+    ui.add_space(4.0);
+    rule(ui);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(size(spare(files.len(), g))).monospace().strong());
-        ui.label(format!("{} copies of {} each", files.len(), size(g.size)));
+        ui.label(bold(size(spare(files.len(), g))));
+        ui.weak(format!("{} copies of {} each", files.len(), size(g.size)));
         // Files are newest first.
-        if ui.small_button("Mark all but newest").clicked() {
+        if ui.button("Mark all but newest").clicked() {
             actions.push(Action::MarkAll(files[1..].to_vec()));
         }
-        if ui.small_button("Mark all but oldest").clicked() {
+        if ui.button("Mark all but oldest").clicked() {
             actions.push(Action::MarkAll(files[..files.len() - 1].to_vec()));
         }
         if files.iter().all(|&f| marks.covers(&data.tree, f)) {
@@ -117,7 +120,7 @@ fn group(ui: &mut Ui, data: &Scanned, marks: &Marks, files: &[NodeId], g: &DupeG
         ui.horizontal(|ui| {
             mark_box(ui, data, marks, f, actions);
             ui.weak(super::date(data.tree.node(f).modified));
-            let path = data.tree.path(f).display().to_string();
+            let path = RichText::new(data.tree.path(f).display().to_string());
             let r = ui.add(egui::Label::new(path).truncate().sense(egui::Sense::click()));
             if r.double_clicked() {
                 actions.push(Action::ShowInTree(f));

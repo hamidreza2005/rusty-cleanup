@@ -41,6 +41,7 @@ fn only_approved_code_can_change_files() {
     const WINDOWS: &str = "core/src/platform/windows.rs";
     const UNIX: &str = "core/src/platform/unix.rs";
     const SNAPSHOT: &str = "core/src/snapshot.rs";
+    const HISTORY: &str = "core/src/history.rs";
     const DIALOG: &str = "app/src/views/delete_dialog.rs";
     let allowed: &[(&str, &[(&str, usize)])] = &[
         // The snapshot one removes the app's own oldest saved scans.
@@ -57,7 +58,10 @@ fn only_approved_code_can_change_files() {
         ("File::create", &[(SNAPSHOT, 1)]),
         ("fs::rename", &[(SNAPSHOT, 1)]),
         ("fs::copy", &[]),
-        ("OpenOptions", &[]),
+        // The deletion log, which is only ever added to.
+        ("OpenOptions", &[(HISTORY, 2)]),
+        ("File::options", &[]),
+        (".truncate(true", &[]),
         ("set_len", &[]),
         ("set_permissions", &[(WINDOWS, 1)]),
         ("Command::new", &[]),

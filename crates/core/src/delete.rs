@@ -4,7 +4,12 @@
 //!    the button in the app's confirmation dialog. `tests/no_silent_deletes.rs`
 //!    fails if that changes.
 //! 2. The guard in [`check`], which refuses system locations even then.
+//!
+//! Everything that goes is written to the [`Log`]. A log that can't be written
+//! doesn't stop the deletion: the disk may be full, which is why people use
+//! this app. The outcome says so instead.
 
+use crate::history::{Entry, How, Log, Status};
 use crate::platform::{self, Guard, Protected};
 use crate::tree::path_within;
 use std::fs;
@@ -20,17 +25,24 @@ pub enum Mode {
     Permanent,
 }
 
+/// An item on the delete list, with the size the user was shown.
+#[derive(Clone, Debug)]
+pub struct Listed {
+    pub path: PathBuf,
+    pub size: u64,
+}
+
 /// Proof that the user was shown these exact items and chose to delete them.
 /// Used up by [`run`], so one "yes" can never delete twice.
 pub struct Approval {
-    items: Vec<PathBuf>,
+    items: Vec<Listed>,
     mode: Mode,
 }
 
 impl Approval {
     /// Call this only from the handler of the user's click on the final
     /// confirmation button, with the items that were on screen.
-    pub fn given_by_user(items: Vec<PathBuf>, mode: Mode) -> Self {
+    pub fn given_by_user(items: Vec<Listed>, mode: Mode) -> Self {
         Approval { items, mode }
     }
 }
@@ -48,18 +60,51 @@ impl BinApproval {
 }
 
 /// Deletes the approved items one after another, handing over each result.
-pub fn run(approval: Approval, progress: &DeleteProgress, mut done: impl FnMut(Outcome)) {
+pub fn run(approval: Approval, log: &Log, progress: &DeleteProgress, mut done: impl FnMut(Outcome)) {
     for item in &approval.items {
         if progress.is_cancelled() {
             break;
         }
-        done(delete(item, approval.mode, progress));
+        let how = How::from(approval.mode);
+        let announced = log.add(&Entry::started(how, &item.path, item.size));
+        let freed_before = progress.freed.load(Relaxed);
+        let mut outcome = delete(&item.path, approval.mode, progress);
+        let freed = progress.freed.load(Relaxed) - freed_before;
+        let (status, size) = match approval.mode {
+            _ if outcome.gone => (Status::Deleted, if how == How::Permanent { freed } else { item.size }),
+            Mode::Permanent if freed > 0 => (Status::Partly, freed),
+            _ => (Status::Failed, 0),
+        };
+        let result = log.add(&Entry {
+            status,
+            problems: outcome.failure_count,
+            reason: outcome.failures.first().map(|f| f.reason.clone()),
+            ..Entry::started(how, &item.path, size)
+        });
+        outcome.not_logged = announced.and(result).err().map(|e| e.to_string());
+        done(outcome);
     }
 }
 
+/// What came of emptying the bin.
+#[derive(Debug, Default)]
+pub struct BinOutcome {
+    pub error: Option<String>,
+    /// Why this isn't in the log, if it isn't.
+    pub not_logged: Option<String>,
+}
+
 /// Permanently deletes what is in the approved drive's Recycle Bin.
-pub fn empty_bin(approval: BinApproval) -> Result<(), String> {
-    platform::empty_recycle_bin(&approval.drive)
+pub fn empty_bin(approval: BinApproval, log: &Log) -> BinOutcome {
+    let size = platform::recycle_bin_info(&approval.drive).unwrap_or_default().bytes;
+    let entry = |status, size| Entry { status, ..Entry::started(How::EmptiedBin, &approval.drive, size) };
+    let announced = log.add(&entry(Status::Started, size));
+    let error = platform::empty_recycle_bin(&approval.drive).err();
+    let result = log.add(&match &error {
+        None => entry(Status::Deleted, size),
+        Some(e) => Entry { problems: 1, reason: Some(e.clone()), ..entry(Status::Failed, 0) },
+    });
+    BinOutcome { error, not_logged: announced.and(result).err().map(|e| e.to_string()) }
 }
 
 /// Why the app won't delete `path`, or its resolved form if it may.
@@ -138,6 +183,8 @@ pub struct Outcome {
     /// The first few things that couldn't be deleted.
     pub failures: Vec<Failure>,
     pub failure_count: usize,
+    /// Why this isn't in the log, if it isn't.
+    pub not_logged: Option<String>,
 }
 
 const KEEP_FAILURES: usize = 50;
@@ -154,7 +201,13 @@ impl Outcome {
 /// Deletes one item. Problems end up in the outcome; one locked file doesn't
 /// stop the rest of its folder from going.
 fn delete(path: &Path, mode: Mode, progress: &DeleteProgress) -> Outcome {
-    let mut outcome = Outcome { path: path.to_path_buf(), gone: false, failures: Vec::new(), failure_count: 0 };
+    let mut outcome = Outcome {
+        path: path.to_path_buf(),
+        gone: false,
+        failures: Vec::new(),
+        failure_count: 0,
+        not_logged: None,
+    };
     progress.set_current(path);
     // Checked again here, right before acting, whatever the UI did earlier.
     let resolved = match check(path) {
@@ -426,16 +479,60 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let files: Vec<PathBuf> = ["a", "b", "c"].iter().map(|n| dir.path().join(n)).collect();
         files.iter().for_each(|f| write(f, b"x").unwrap());
+        let listed = |f: &PathBuf| Listed { path: f.clone(), size: 1 };
+        let log = Log::new(Some(&dir.path().join("data")));
         let mut seen = Vec::new();
-        let approval = Approval::given_by_user(vec![files[0].clone(), files[2].clone()], Mode::Permanent);
-        run(approval, &DeleteProgress::default(), |o| seen.push((o.path, o.gone)));
+        let approval = Approval::given_by_user(vec![listed(&files[0]), listed(&files[2])], Mode::Permanent);
+        run(approval, &log, &DeleteProgress::default(), |o| {
+            assert!(o.not_logged.is_none());
+            seen.push((o.path, o.gone));
+        });
         assert_eq!(seen, [(files[0].clone(), true), (files[2].clone(), true)]);
         assert!(files[1].exists());
 
         let stopped = DeleteProgress::default();
         stopped.cancel();
-        run(Approval::given_by_user(vec![files[1].clone()], Mode::Permanent), &stopped, |_| panic!("not stopped"));
+        run(Approval::given_by_user(vec![listed(&files[1])], Mode::Permanent), &log, &stopped, |_| panic!("not stopped"));
         assert!(files[1].exists());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn every_result_is_logged() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = Log::new(Some(&dir.path().join("data")));
+        let folder = dir.path().join("folder");
+        create_dir_all(&folder).unwrap();
+        for f in [dir.path().join("whole"), folder.join("free"), folder.join("busy"), dir.path().join("stuck")] {
+            write(f, vec![1; 10_000]).unwrap();
+        }
+        let hold = |p: &Path| fs::OpenOptions::new().read(true).share_mode(0).open(p).unwrap();
+        let _handles = [hold(&folder.join("busy")), hold(&dir.path().join("stuck"))];
+        let names = ["whole", "folder", "stuck"];
+        let listed = names.map(|n| Listed { path: dir.path().join(n), size: 20_000 }).to_vec();
+        run(Approval::given_by_user(listed, Mode::Permanent), &log, &DeleteProgress::default(), |_| {});
+
+        let mut entries = log.read().unwrap();
+        entries.reverse();
+        let seen: Vec<_> = entries.iter().map(|e| (e.status, e.size >= 10_000, e.problems)).collect();
+        assert_eq!(seen, [(Status::Deleted, true, 0), (Status::Partly, true, 1), (Status::Failed, false, 1)]);
+        for (e, name) in entries.iter().zip(names) {
+            assert_eq!(Path::new(&e.path), dir.path().join(name));
+            assert_eq!(e.how, How::Permanent);
+        }
+        assert_eq!(entries[2].reason.as_deref(), Some("In use by another program."));
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_written_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        write(&file, b"x").unwrap();
+        let approval = Approval::given_by_user(vec![Listed { path: file, size: 1 }], Mode::Permanent);
+        let mut said = None;
+        run(approval, &Log::new(None), &DeleteProgress::default(), |o| said = o.not_logged);
+        assert!(said.is_some());
     }
 
     /// Really uses the Recycle Bin, then takes its own item out of it again.

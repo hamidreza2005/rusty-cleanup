@@ -53,9 +53,9 @@ impl TreemapView {
         let surface = ui.visuals().panel_fill;
         let dark = ui.visuals().dark_mode;
         for tile in &self.tiles {
-            let rect = to_egui(tile.rect).shrink(0.5);
+            let rect = to_egui(tile.rect).shrink(1.0);
             let fill = color(tile, dark, surface);
-            painter.rect_filled(rect, 2.0, fill);
+            painter.rect_filled(rect, 3.0, fill);
             let label = match tile.kind {
                 TileKind::Folder { header, .. } => header,
                 TileKind::File => rect.width() > 48.0 && rect.height() > 16.0,
@@ -72,7 +72,7 @@ impl TreemapView {
                 painter.with_clip_rect(clip).text(at, Align2::LEFT_CENTER, text, FontId::proportional(11.0), ink);
             }
             if tile.kind != TileKind::Rest && marks.contains(tile.node) {
-                painter.rect(rect, 2.0, Color32::from_black_alpha(90), Stroke::new(2.0, super::danger(ui)), StrokeKind::Inside);
+                painter.rect(rect, 3.0, Color32::from_black_alpha(90), Stroke::new(2.0, crate::theme::palette(ui).danger), StrokeKind::Inside);
             }
         }
         if let Some(t) = self.tiles.iter().find(|t| Some(t.node) == selected && t.kind != TileKind::Rest) {
@@ -93,6 +93,9 @@ impl TreemapView {
                 } else {
                     ui.strong(size(node.alloc));
                     ui.label(path);
+                    if node.is_dir() {
+                        ui.weak("Double-click to zoom in");
+                    }
                 }
             });
             if response.double_clicked() {
@@ -126,9 +129,6 @@ impl TreemapView {
             }
             let name = if self.root == Tree::ROOT { tree.root_path().display().to_string() } else { tree.name(self.root).into() };
             ui.label(name);
-            if self.root == Tree::ROOT {
-                ui.weak("  Double-click to zoom in");
-            }
         });
     }
 }

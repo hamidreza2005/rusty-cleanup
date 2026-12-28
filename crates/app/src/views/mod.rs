@@ -1,16 +1,19 @@
 //! Drawing. Views read the app's state and report what the user asked for.
 
 pub mod delete_dialog;
-pub mod drives;
 pub mod dupes;
 pub mod folders;
 pub mod growth;
+pub mod header;
+pub mod history;
 pub mod largest;
+pub mod sidebar;
 pub mod suggestions;
 pub mod treemap;
 
 use crate::app::{Action, Scanned};
-use eframe::egui::{self, Color32, RichText, Ui};
+use crate::theme::{bold, palette};
+use eframe::egui::{self, Color32, RichText, Stroke, Ui, WidgetInfo, Role};
 use egui_extras::{Column, TableBuilder, TableRow};
 use rusty_cleanup_core::NodeId;
 use rusty_cleanup_core::format;
@@ -19,7 +22,10 @@ use rusty_cleanup_core::rules::Verdict;
 
 pub use format::size;
 
-pub const ROW: f32 = 20.0;
+pub const ROW: f32 = 28.0;
+pub const HEAD: f32 = 26.0;
+/// Keeps numbers clear of the column after them.
+const NUMBER_GAP: f32 = 10.0;
 
 pub fn utc_offset() -> i32 {
     static OFFSET: std::sync::LazyLock<i32> = std::sync::LazyLock::new(rusty_cleanup_core::platform::local_offset_secs);
@@ -35,26 +41,13 @@ pub fn items(n: usize) -> String {
     if n == 1 { "1 item".into() } else { format!("{} items", format::count(n as u64)) }
 }
 
-/// Text colours that stay readable on both themes.
-fn warning(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode { Color32::from_rgb(0xfb, 0xb3, 0x15) } else { Color32::from_rgb(0x8a, 0x5a, 0x00) }
-}
-
-pub fn danger(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode { Color32::from_rgb(0xff, 0x8a, 0x8a) } else { Color32::from_rgb(0xb0, 0x20, 0x22) }
-}
-
-fn good(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode { Color32::from_rgb(0x4c, 0xcf, 0x5f) } else { Color32::from_rgb(0x00, 0x6c, 0x10) }
-}
-
 /// Wording and colour of a verdict. Shown with its [`icon`], never by colour
 /// alone.
 pub fn verdict(ui: &Ui, v: Verdict) -> (Icon, &'static str, Color32) {
     match v {
-        Verdict::Safe => (Icon::Tick, "Safe to clear", good(ui)),
-        Verdict::Yours => (Icon::Letter("?"), "Your call", warning(ui)),
-        Verdict::Leave => (Icon::Bar, "Leave alone", ui.visuals().weak_text_color()),
+        Verdict::Safe => (Icon::Tick, "Safe to clear", palette(ui).good),
+        Verdict::Yours => (Icon::Letter("?"), "Your call", palette(ui).warning),
+        Verdict::Leave => (Icon::Bar, "Leave alone", palette(ui).weak),
     }
 }
 
@@ -73,9 +66,7 @@ pub fn icon(ui: &mut Ui, icon: Icon, color: Color32) -> egui::Response {
     p.circle_stroke(c, 6.3, egui::Stroke::new(1.2, color));
     match icon {
         Icon::Tick => {
-            let bend = c + egui::vec2(-0.8, 2.6);
-            p.line_segment([c + egui::vec2(-3.2, 0.2), bend], line);
-            p.line_segment([bend, c + egui::vec2(3.2, -2.6)], line);
+            tick(p, c, line);
         }
         Icon::Bar => {
             p.line_segment([c - egui::vec2(3.2, 0.0), c + egui::vec2(3.2, 0.0)], line);
@@ -89,7 +80,7 @@ pub fn icon(ui: &mut Ui, icon: Icon, color: Color32) -> egui::Response {
 
 /// A line of text that needs attention.
 pub fn warn(ui: &mut Ui, text: impl Into<String>) -> egui::Response {
-    let color = warning(ui);
+    let color = palette(ui).warning;
     ui.horizontal(|ui| {
         icon(ui, Icon::Letter("!"), color);
         ui.colored_label(color, text.into())
@@ -100,12 +91,34 @@ pub fn warn(ui: &mut Ui, text: impl Into<String>) -> egui::Response {
 /// The delete-list tick box. Things inside a marked folder show as ticked too.
 pub fn mark_box(ui: &mut Ui, data: &Scanned, marks: &Marks, id: NodeId, actions: &mut Vec<Action>) {
     let own = marks.contains(id);
-    let mut ticked = own || marks.covers(&data.tree, id);
+    let ticked = own || marks.covers(&data.tree, id);
     let locked = ticked && !own;
-    let r = ui.add_enabled(!locked, egui::Checkbox::without_text(&mut ticked));
+    let p = palette(ui);
+    let r = ui
+        .add_enabled_ui(!locked, |ui| {
+            let (rect, r) = ui.allocate_exact_size(egui::Vec2::splat(18.0), egui::Sense::click());
+            let name = "Put on the delete list";
+            r.widget_info(|| WidgetInfo::selected(Role::CheckBox, !locked, ticked, name));
+            let square = rect.shrink(1.5);
+            if ticked {
+                ui.painter().rect_filled(square, 4.0, p.accent);
+                tick(ui.painter(), square.center(), Stroke::new(1.8, Color32::WHITE));
+            } else {
+                let line = if r.hovered() || r.has_focus() { p.accent } else { p.weak.gamma_multiply(0.6) };
+                ui.painter().rect_stroke(square, 4.0, Stroke::new(1.2, line), egui::StrokeKind::Inside);
+            }
+            r
+        })
+        .inner;
     if r.on_hover_text("Put on the delete list").on_disabled_hover_text("Inside a marked folder").clicked() {
-        actions.push(Action::SetMark(id, ticked));
+        actions.push(Action::SetMark(id, !ticked));
     }
+}
+
+fn tick(p: &egui::Painter, c: egui::Pos2, line: Stroke) {
+    let bend = c + egui::vec2(-0.8, 2.6);
+    p.line_segment([c + egui::vec2(-3.4, 0.1), bend], line);
+    p.line_segment([bend, c + egui::vec2(3.4, -2.7)], line);
 }
 
 pub fn badge(ui: &mut Ui, data: &Scanned, id: NodeId) {
@@ -147,16 +160,15 @@ pub fn file_table(
 ) {
     TableBuilder::new(ui)
         .id_salt(salt)
-        .striped(true)
         .auto_shrink(false)
         .sense(egui::Sense::click())
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(Column::exact(22.0))
+        .column(Column::exact(24.0))
         .column(Column::initial(280.0).at_least(120.0).resizable(true).clip(true))
-        .column(Column::exact(80.0))
+        .column(Column::exact(88.0))
         .column(Column::exact(84.0))
         .column(Column::remainder().clip(true))
-        .header(ROW, |mut h| {
+        .header(HEAD, |mut h| {
             for title in ["", "Name", "Size", "Changed", "Folder"] {
                 h.col(|ui| heading(ui, title));
             }
@@ -191,26 +203,65 @@ pub fn file_table(
 /// Column title, on the same side as the values below it.
 pub fn heading(ui: &mut Ui, title: &str) {
     if matches!(title, "Size" | "Files" | "Change") {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.strong(title));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(NUMBER_GAP);
+            ui.weak(RichText::new(title).small());
+        });
     } else {
-        ui.strong(title);
+        ui.weak(RichText::new(title).small());
     }
 }
 
 pub fn number(row: &mut TableRow<'_, '_>, text: String) {
     row.col(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add(egui::Label::new(RichText::new(text).monospace()).selectable(false));
+            ui.add_space(NUMBER_GAP);
+            ui.add(egui::Label::new(text).selectable(false));
         });
     });
 }
 
 /// A thin horizontal bar showing `part` of a whole.
 pub fn bar(ui: &mut Ui, part: f32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
-    let blue = if ui.visuals().dark_mode { Color32::from_rgb(0x33, 0x8c, 0xed) } else { Color32::from_rgb(0x25, 0x7d, 0xe0) };
-    ui.painter().rect_filled(rect, 2.0, ui.visuals().faint_bg_color);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), egui::Sense::hover());
+    let p = palette(ui);
+    ui.painter().rect_filled(rect, 2.0, p.line);
     let mut fill = rect;
     fill.set_width(rect.width() * part.clamp(0.0, 1.0));
-    ui.painter().rect_filled(fill, 2.0, blue);
+    ui.painter().rect_filled(fill, 2.0, p.accent);
+}
+
+const ARROW: f32 = 14.0;
+
+/// Drawn rather than typed, so it doesn't depend on a font having the symbol.
+pub fn arrow(ui: &mut Ui, open: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(ARROW), egui::Sense::click());
+    let c = rect.center();
+    let points = if open {
+        [egui::vec2(-3.5, -1.7), egui::vec2(0.0, 1.8), egui::vec2(3.5, -1.7)]
+    } else {
+        [egui::vec2(-1.7, -3.5), egui::vec2(1.8, 0.0), egui::vec2(-1.7, 3.5)]
+    };
+    let p = palette(ui);
+    let color = if response.hovered() { p.text } else { p.weak };
+    ui.painter().add(egui::Shape::line(points.map(|v| c + v).to_vec(), Stroke::new(1.5, color)));
+    response.accessible_name(if open { "Collapse" } else { "Expand" })
+}
+
+/// A hairline across the page.
+pub fn rule(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, palette(ui).line));
+}
+
+/// A message in the middle of an empty page.
+pub fn empty_page<R>(ui: &mut Ui, title: &str, text: &str, more: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.vertical_centered(|ui| {
+        ui.add_space(ui.available_height() * 0.3);
+        ui.label(bold(title).size(21.0));
+        ui.weak(text);
+        ui.add_space(12.0);
+        more(ui)
+    })
+    .inner
 }
