@@ -143,6 +143,7 @@ impl Default for Settings {
 }
 
 pub struct App {
+    snapshots: Option<PathBuf>,
     drives: Vec<Drive>,
     elevated: bool,
     tab: Tab,
@@ -164,10 +165,12 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    /// `data_dir` is where scans are remembered. `folder` is scanned right away.
+    pub fn new(cc: &eframe::CreationContext<'_>, data_dir: Option<PathBuf>, folder: Option<PathBuf>) -> Self {
         let settings: Settings =
             cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
         let mut app = App {
+            snapshots: data_dir.map(|d| d.join("snapshots")),
             drives: drives::list(),
             elevated: platform::is_elevated(),
             tab: settings.tab,
@@ -187,6 +190,9 @@ impl App {
             dupes: DupesView::new(settings.dupes_min_mb),
         };
         app.refresh_bin(&cc.egui_ctx);
+        if let Some(folder) = folder {
+            app.start_scan(folder, &cc.egui_ctx);
+        }
         app
     }
 
@@ -206,7 +212,7 @@ impl App {
             expected: drive.as_ref().map(Drive::used),
             result,
         });
-        let (ctx, elevated) = (ctx.clone(), self.elevated);
+        let (ctx, elevated, snapshots) = (ctx.clone(), self.elevated, self.snapshots.clone());
         std::thread::spawn(move || {
             let done = scan::scan(&root, &progress).map(|tree| {
                 let mut s = Scanned {
@@ -222,7 +228,9 @@ impl App {
                     version: 0,
                 };
                 s.refresh_findings();
-                remember(&mut s, elevated);
+                if let Some(dir) = snapshots {
+                    remember(&mut s, &dir, elevated);
+                }
                 Box::new(s)
             });
             let _ = tx.send(done);
@@ -513,7 +521,7 @@ impl App {
     fn top_bar(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         views::drives::show(ui, &self.drives, self.scan.as_ref(), self.data.as_deref(), self.elevated, actions);
         if let Some(n) = &self.notice {
-            ui.colored_label(views::warning(ui), format!("⚠ {n}"));
+            views::warn(ui, n.as_str());
         }
     }
 
@@ -632,19 +640,14 @@ impl eframe::App for App {
     }
 }
 
-fn snapshots_dir() -> Option<PathBuf> {
-    platform::app_data_dir().map(|d| d.join("snapshots"))
-}
-
 /// Saves this scan for later and compares it with the one before it.
-fn remember(s: &mut Scanned, elevated: bool) {
-    let Some(dir) = snapshots_dir() else { return };
-    s.earlier = snapshot::list(&dir, s.tree.root_path());
+fn remember(s: &mut Scanned, dir: &Path, elevated: bool) {
+    s.earlier = snapshot::list(dir, s.tree.root_path());
     if let Some(last) = s.earlier.first().map(|e| e.path.clone()) {
         compare(s, &last);
     }
     let used = s.drive.as_ref().map(Drive::used);
-    if let Err(e) = Snapshot::take(&s.tree, used, elevated).save(&dir) {
+    if let Err(e) = Snapshot::take(&s.tree, used, elevated).save(dir) {
         s.growth_error = Some(format!("This scan could not be saved for later comparison: {e}"));
     }
 }
@@ -660,5 +663,218 @@ fn compare(s: &mut Scanned, with: &Path) {
             s.growth = None;
             s.growth_error = Some(e.to_string());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use std::fs;
+
+    /// The whole app, scanning a small made-up folder.
+    struct Fixture {
+        files: tempfile::TempDir,
+        _data: tempfile::TempDir,
+        h: Harness<'static, App>,
+    }
+
+    const FILES: [(&str, usize, u8); 7] = [
+        ("photos/holiday.mp4", 3_000_000, 1),
+        ("downloads/holiday copy.mp4", 3_000_000, 1),
+        ("site/node_modules/lib/bundle.js", 1_200_000, 2),
+        ("rustproj/target/debug/app.exe", 4_500_000, 3),
+        ("keep/thesis.docx", 800_000, 4),
+        ("site/package.json", 2, 5),
+        ("rustproj/Cargo.toml", 2, 6),
+    ];
+
+    fn start(theme: egui::Theme) -> Fixture {
+        let (files, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for (name, size, fill) in FILES {
+            let path = files.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, vec![fill; size]).unwrap();
+        }
+        let (folder, data_dir) = (files.path().to_path_buf(), data.path().to_path_buf());
+        let mut builder = Harness::builder().with_size([1200.0, 760.0]).with_theme(theme);
+        if std::env::var_os("RC_SHOTS").is_some() {
+            builder = builder.wgpu();
+        }
+        let h = builder.build_eframe(move |cc| App::new(cc, Some(data_dir), Some(folder)));
+        let mut f = Fixture { files, _data: data, h };
+        f.wait(|a| a.scan.is_none() && a.data.is_some());
+        f
+    }
+
+    impl Fixture {
+        fn wait(&mut self, done: impl Fn(&App) -> bool) {
+            let started = Instant::now();
+            while !done(self.h.state()) {
+                assert!(started.elapsed() < Duration::from_secs(20), "timed out");
+                std::thread::sleep(Duration::from_millis(5));
+                self.h.step();
+            }
+            self.h.run_steps(3);
+        }
+
+        fn click(&mut self, label: &str) {
+            self.h.get_by_label(label).click();
+            self.h.run_steps(3);
+        }
+
+        fn tab(&mut self, tab: Tab) {
+            self.h.state_mut().tab = tab;
+            self.h.run_steps(3);
+        }
+
+        fn id(&self, rel: &str) -> NodeId {
+            self.h.state().data.as_ref().unwrap().tree.find(&self.files.path().join(rel)).unwrap()
+        }
+
+        fn mark(&mut self, rel: &str) {
+            let id = self.id(rel);
+            self.h.state_mut().mark(&[id]);
+            self.h.run_steps(3);
+        }
+
+        /// Which of the made-up files still exist, unchanged.
+        fn left(&self) -> Vec<&'static str> {
+            let same = |(name, size, fill): &(&str, usize, u8)| {
+                fs::read(self.files.path().join(name)).is_ok_and(|b| b.len() == *size && b.iter().all(|x| x == fill))
+            };
+            FILES.iter().filter(|f| same(f)).map(|f| f.0).collect()
+        }
+
+        /// Set `RC_SHOTS` to a folder to get pictures of the tests. Add
+        /// `--test-threads=1`: some graphics drivers crash otherwise.
+        fn picture(&mut self, name: &str) {
+            if let Some(dir) = std::env::var_os("RC_SHOTS") {
+                self.h.render().unwrap().save(Path::new(&dir).join(format!("{name}.png"))).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn using_every_tab_without_confirming_deletes_nothing() {
+        let mut f = start(egui::Theme::Dark);
+        let photos = f.id("photos/holiday.mp4");
+        let ctx = f.h.ctx.clone();
+        f.h.state_mut().handle(Action::Select(photos), &ctx);
+        f.h.run_steps(5);
+        f.picture("folders");
+        for (tab, name) in [(Tab::Largest, "largest"), (Tab::Suggestions, "suggestions"), (Tab::Growth, "growth")] {
+            f.h.state_mut().largest.min_mb = 0;
+            f.tab(tab);
+            f.picture(name);
+        }
+        f.tab(Tab::Dupes);
+        f.click("Find duplicates");
+        f.wait(|a| a.dupe_job.is_none());
+        assert_eq!(f.h.state().dupes.groups.as_ref().unwrap().len(), 1);
+        assert!(f.h.state().marks.is_empty(), "finding things must not mark them");
+        f.click("Mark all but newest");
+        assert_eq!(f.h.state().marks.len(), 1);
+        f.picture("duplicates");
+
+        f.click("Review and delete…");
+        f.picture("review");
+        assert_eq!(f.left().len(), FILES.len());
+        f.click("Cancel");
+        assert!(f.h.state().dialog.is_none());
+        f.h.run_steps(20);
+        assert_eq!(f.left().len(), FILES.len());
+    }
+
+    #[test]
+    fn a_confirmed_delete_removes_only_what_was_listed() {
+        let mut f = start(egui::Theme::Light);
+        f.picture("folders-light");
+        f.mark("rustproj/target");
+        f.mark("photos/holiday.mp4");
+        f.click("Review and delete…");
+        f.click("Delete permanently. Frees the space now, can't be undone.");
+        f.click("Delete permanently…");
+        f.picture("really");
+        assert_eq!(f.left().len(), FILES.len(), "nothing may go before the last click");
+        f.click("Delete forever");
+        f.wait(|a| matches!(a.dialog, Some(DeleteDialog::Done { .. })));
+        f.picture("done");
+        let gone = ["photos/holiday.mp4", "rustproj/target/debug/app.exe"];
+        let expected: Vec<_> = FILES.iter().map(|x| x.0).filter(|n| !gone.contains(n)).collect();
+        assert_eq!(f.left(), expected);
+        f.click("Close");
+        let app = f.h.state();
+        assert!(app.marks.is_empty());
+        let tree = &app.data.as_ref().unwrap().tree;
+        assert_eq!(tree.node(Tree::ROOT).files, 5);
+    }
+
+    #[test]
+    fn growth_shows_what_was_added_since_the_last_scan() {
+        let mut f = start(egui::Theme::Dark);
+        fs::write(f.files.path().join("keep/new video.mp4"), vec![9; 60 << 20]).unwrap();
+        let (root, ctx) = (f.files.path().to_path_buf(), f.h.ctx.clone());
+        f.h.state_mut().data = None;
+        f.h.state_mut().handle(Action::Scan(root), &ctx);
+        f.wait(|a| a.scan.is_none() && a.data.is_some());
+        f.tab(Tab::Growth);
+        f.picture("growth-after");
+        let (_, rows) = f.h.state().data.as_ref().unwrap().growth.as_ref().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].path.ends_with("new video.mp4"));
+    }
+
+    /// Opens the app on a real folder. It only looks. For example:
+    /// `RC_ROOT=C:/ RC_SHOTS=target/shots cargo test --release -p rusty-cleanup real -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs RC_ROOT"]
+    fn a_real_folder() {
+        let root = PathBuf::from(std::env::var_os("RC_ROOT").expect("RC_ROOT"));
+        let (files, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let data_dir = data.path().to_path_buf();
+        let h = Harness::builder()
+            .with_size([1200.0, 760.0])
+            .wgpu()
+            .allow_missing_glyphs()
+            .build_eframe(move |cc| App::new(cc, Some(data_dir), Some(root)));
+        let mut f = Fixture { files, _data: data, h };
+        let started = Instant::now();
+        while f.h.state().data.is_none() {
+            std::thread::sleep(Duration::from_millis(50));
+            f.h.step();
+        }
+        println!("scan and analysis: {:?}", started.elapsed());
+        for (tab, name) in [
+            (Tab::Folders, "folders"),
+            (Tab::Largest, "largest"),
+            (Tab::Suggestions, "suggestions"),
+            (Tab::Growth, "growth"),
+        ] {
+            let t = Instant::now();
+            f.h.state_mut().tab = tab;
+            f.h.step();
+            let first = t.elapsed();
+            let t = Instant::now();
+            f.h.run_steps(10);
+            println!("{name}: first frame {first:?}, then {:?} each", t.elapsed() / 10);
+            f.picture(&format!("real-{name}"));
+        }
+        assert!(f.h.state().marks.is_empty());
+        assert!(f.h.state().dialog.is_none());
+    }
+
+    #[test]
+    fn system_folders_and_the_scanned_folder_cannot_be_marked() {
+        let mut f = start(egui::Theme::Dark);
+        f.h.state_mut().mark(&[Tree::ROOT]);
+        assert!(f.h.state().marks.is_empty());
+        assert!(f.h.state().notice.is_some());
+        let tree = Tree::new(r"C:\".into(), Entry::dir("", vec![Entry::dir("Windows", vec![Entry::file("x", 1)])]));
+        let windows = tree.find(Path::new(r"C:\Windows")).unwrap();
+        f.h.state_mut().data.as_mut().unwrap().tree = tree;
+        f.h.state_mut().mark(&[windows]);
+        assert!(f.h.state().marks.is_empty());
     }
 }

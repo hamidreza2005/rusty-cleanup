@@ -1,17 +1,16 @@
-use super::{ROW, file_table, item_menu, number, size, warning};
+use super::{ROW, file_table, item_menu, number, size, utc_offset, warn};
 use crate::app::{Action, Scanned};
 use eframe::egui::{self, Ui};
 use egui_extras::{Column, TableBuilder};
 use rusty_cleanup_core::marks::Marks;
 use rusty_cleanup_core::snapshot::{self, Change, Header};
-use rusty_cleanup_core::{NodeId, format, platform};
+use rusty_cleanup_core::{NodeId, format};
 
 #[derive(Default)]
 pub struct GrowthView {
     new_files: bool,
     rows: Vec<NodeId>,
     built: Option<(u64, u32)>,
-    offset: Option<i32>,
 }
 
 impl GrowthView {
@@ -21,15 +20,14 @@ impl GrowthView {
 
     pub fn show(&mut self, ui: &mut Ui, data: &Scanned, marks: &Marks, elevated: bool, actions: &mut Vec<Action>) {
         if let Some(e) = &data.growth_error {
-            ui.colored_label(warning(ui), format!("⚠ {e}"));
+            warn(ui, e.as_str());
         }
         if data.earlier.is_empty() {
             ui.label("This is the first scan of this place. It has been saved.");
             ui.label("Scan again later to see what grew in between.");
             return;
         }
-        let offset = *self.offset.get_or_insert_with(platform::local_offset_secs);
-        let name = |h: &Header| format!("{}   {}", format::date_time(h.taken_at, offset), size(h.total));
+        let name = |h: &Header| format!("{}   {}", format::date_time(h.taken_at, utc_offset()), size(h.total));
         ui.horizontal(|ui| {
             ui.label("Compared with the scan of");
             let current = data.growth.as_ref().map(|(h, _)| name(h)).unwrap_or_else(|| "choose one".into());
@@ -46,10 +44,13 @@ impl GrowthView {
         });
         let Some((old, rows)) = &data.growth else { return };
         if old.elevated != elevated {
-            let was = if old.elevated { "with" } else { "without" };
-            ui.colored_label(
-                warning(ui),
-                format!("⚠ That scan ran {was} administrator rights and this one didn't match, so some differences may only be folders one of them couldn't read."),
+            let (then, now) = if old.elevated { ("with", "without") } else { ("without", "with") };
+            warn(
+                ui,
+                format!(
+                    "That scan ran {then} administrator rights and this one {now}, so some of the \
+                     difference may just be folders one of them couldn't read."
+                ),
             );
         }
         if self.new_files {
@@ -69,14 +70,13 @@ impl GrowthView {
             .striped(true)
             .auto_shrink(false)
             .sense(egui::Sense::click())
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .column(Column::exact(90.0))
             .column(Column::exact(64.0))
             .column(Column::remainder().clip(true))
             .header(ROW, |mut h| {
                 for title in ["Change", "", "Where"] {
-                    h.col(|ui| {
-                        ui.strong(title);
-                    });
+                    h.col(|ui| super::heading(ui, title));
                 }
             })
             .body(|body| {

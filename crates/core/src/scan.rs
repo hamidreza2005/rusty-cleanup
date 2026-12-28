@@ -41,8 +41,11 @@ pub enum ScanError {
 /// Walks everything under `root`. Links are listed but never followed, and
 /// folders that can't be opened are flagged rather than skipped silently.
 pub fn scan(root: &Path, progress: &Progress) -> Result<Tree, ScanError> {
-    let entry = scan_entry(root, progress)?;
-    Ok(Tree::new(root.to_path_buf(), entry))
+    // One spelling per place: on Windows this also turns `C:/x` into `C:\x`,
+    // which the calls for long paths insist on.
+    let root = std::path::absolute(root).map_err(|source| ScanError::Unreadable { path: root.to_path_buf(), source })?;
+    let entry = scan_entry(&root, progress)?;
+    Ok(Tree::new(root, entry))
 }
 
 /// Like [`scan`], for refreshing one folder of an existing tree.
@@ -215,6 +218,25 @@ mod tests {
         let p = Progress::default();
         p.cancel();
         assert!(matches!(scan(dir.path(), &p), Err(ScanError::Cancelled)));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn sparse_files_count_what_they_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sparse");
+        let file = std::fs::File::create(&path).unwrap();
+        let made = std::process::Command::new("fsutil").args(["sparse", "setflag"]).arg(&path).output().unwrap();
+        assert!(made.status.success());
+        file.set_len(200 << 20).unwrap();
+        drop(file);
+        let slashes = dir.path().to_string_lossy().replace('\\', "/");
+        for root in [dir.path(), Path::new(&slashes)] {
+            let t = scan(root, &Progress::default()).unwrap();
+            let n = t.node(t.find(&path).unwrap());
+            assert_eq!(n.logical, 200 << 20);
+            assert!(n.alloc < 1 << 20, "{} counted for {}", n.alloc, root.display());
+        }
     }
 
     #[test]

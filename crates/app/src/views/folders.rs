@@ -105,6 +105,7 @@ impl FoldersView {
             .striped(true)
             .auto_shrink(false)
             .sense(egui::Sense::click())
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .column(Column::exact(22.0))
             .column(Column::remainder().at_least(120.0).clip(true))
             .column(Column::exact(80.0))
@@ -120,9 +121,7 @@ impl FoldersView {
         table
             .header(ROW, |mut h| {
                 for title in ["", "Name", "Share", "Size", "Files", "Changed"] {
-                    h.col(|ui| {
-                        ui.strong(title);
-                    });
+                    h.col(|ui| super::heading(ui, title));
                 }
             })
             .body(|body| {
@@ -138,12 +137,11 @@ impl FoldersView {
                     row.col(|ui| {
                         ui.add_space(f32::from(depth) * 14.0);
                         if has_children {
-                            let arrow = if self.expanded.contains(&id) { "⏷" } else { "⏵" };
-                            if ui.add(egui::Button::new(arrow).frame(false).small()).clicked() {
+                            if arrow(ui, self.expanded.contains(&id)).clicked() {
                                 toggled = Some(id);
                             }
                         } else {
-                            ui.add_space(18.0);
+                            ui.add_space(ARROW + ui.spacing().item_spacing.x);
                         }
                         badge(ui, data, id);
                         let name = if id == Tree::ROOT {
@@ -173,7 +171,7 @@ impl FoldersView {
                     number(&mut row, size(node.alloc));
                     number(&mut row, if node.is_dir() { format::count(node.files.into()) } else { String::new() });
                     row.col(|ui| {
-                        ui.weak(format::date(node.modified));
+                        ui.weak(super::date(node.modified));
                     });
                     let r = row.response();
                     if r.clicked() {
@@ -218,4 +216,22 @@ impl FoldersView {
             }
         }
     }
+}
+
+const ARROW: f32 = 14.0;
+
+/// Drawn rather than typed, so it doesn't depend on a font having the symbol.
+fn arrow(ui: &mut Ui, open: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(ARROW), egui::Sense::click());
+    let c = rect.center();
+    let (a, b) = (4.5, 3.0);
+    let points = if open {
+        [egui::vec2(-a, -b), egui::vec2(a, -b), egui::vec2(0.0, b)]
+    } else {
+        [egui::vec2(-b, -a), egui::vec2(b, 0.0), egui::vec2(-b, a)]
+    };
+    let color = ui.style().interact(&response).text_color();
+    let points = points.iter().map(|&p| c + p).collect();
+    ui.painter().add(egui::Shape::convex_polygon(points, color, egui::Stroke::NONE));
+    response.accessible_name(if open { "Close folder" } else { "Open folder" })
 }

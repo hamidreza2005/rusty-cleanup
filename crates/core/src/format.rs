@@ -26,7 +26,7 @@ pub fn count(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -34,12 +34,13 @@ pub fn count(n: u64) -> String {
     out
 }
 
-/// Unix seconds -> `"2026-12-28"` (UTC). Zero means unknown.
-pub fn date(unix: u32) -> String {
+/// Unix seconds -> `"2026-12-28"`, shifted by `offset_secs` from UTC. Zero
+/// means unknown.
+pub fn date(unix: u32, offset_secs: i32) -> String {
     if unix == 0 {
         return String::new();
     }
-    let (y, m, d) = civil_from_days(unix as i64 / 86_400);
+    let (y, m, d) = civil_from_days((unix as i64 + offset_secs as i64).div_euclid(86_400));
     format!("{y:04}-{m:02}-{d:02}")
 }
 
@@ -88,9 +89,10 @@ mod tests {
 
     #[test]
     fn dates() {
-        assert_eq!(date(0), "");
-        assert_eq!(date(1_709_164_800), "2024-02-29");
-        assert_eq!(date(1_798_416_000), "2026-12-28");
+        assert_eq!(date(0, 3600), "");
+        assert_eq!(date(1_709_164_800, 0), "2024-02-29");
+        assert_eq!(date(1_798_416_000, 0), "2026-12-28");
+        assert_eq!(date(1_798_416_000, -60), "2026-12-27");
         assert_eq!(date_time(1_798_416_000, -3600), "2026-12-27 23:00");
     }
 }

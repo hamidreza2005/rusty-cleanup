@@ -24,8 +24,9 @@ impl Rect {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TileKind {
-    /// A folder; its contents are drawn on top. `header` leaves room for a name.
-    Folder { header: bool },
+    /// A folder. `header` leaves room for a name. `open` means its contents
+    /// are drawn on top; otherwise it was too small for that.
+    Folder { header: bool, open: bool },
     File,
     /// Everything in the folder too small to draw separately.
     Rest,
@@ -138,10 +139,11 @@ fn fill(tree: &Tree, folder: NodeId, rect: Rect, depth: u16, branch: u16, tiles:
             continue;
         }
         let header = r.w > 48.0 && r.h > HEADER * 2.0;
-        tiles.push(Tile { node, rect: r, depth, branch, kind: TileKind::Folder { header } });
         let top = if header { HEADER } else { PAD };
         let inner = Rect::new(r.x + PAD, r.y + top, r.w - 2.0 * PAD, r.h - top - PAD);
-        if inner.w > 4.0 && inner.h > 4.0 {
+        let open = inner.w > 4.0 && inner.h > 4.0;
+        tiles.push(Tile { node, rect: r, depth, branch, kind: TileKind::Folder { header, open } });
+        if open {
             fill(tree, node, inner, depth + 1, branch, tiles);
         }
     }

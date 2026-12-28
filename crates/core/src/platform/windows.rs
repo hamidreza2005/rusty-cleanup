@@ -113,7 +113,7 @@ pub fn rule_vars() -> Vec<(&'static str, PathBuf)> {
     add("roaming", env("APPDATA"));
     add("windir", env("SystemRoot"));
     add("programdata", env("ProgramData"));
-    add("drive", env("SystemDrive").map(|d| d.join(r"\")));
+    add("drive", env("SystemDrive").and_then(|d| drive_root(&d)));
     vars
 }
 

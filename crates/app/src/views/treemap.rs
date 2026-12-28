@@ -57,7 +57,7 @@ impl TreemapView {
             let fill = color(tile, dark, surface);
             painter.rect_filled(rect, 2.0, fill);
             let label = match tile.kind {
-                TileKind::Folder { header } => header,
+                TileKind::Folder { header, .. } => header,
                 TileKind::File => rect.width() > 48.0 && rect.height() > 16.0,
                 TileKind::Rest => false,
             };
@@ -146,8 +146,9 @@ fn color(tile: &Tile, dark: bool, surface: Color32) -> Color32 {
     };
     let strength = match tile.kind {
         TileKind::File => 0.85,
-        TileKind::Rest => 0.45,
-        TileKind::Folder { .. } => 0.3,
+        TileKind::Rest => 0.5,
+        TileKind::Folder { open: false, .. } => 0.65,
+        TileKind::Folder { open: true, .. } => 0.22 + 0.05 * f32::from(tile.depth.min(5)),
     };
     surface.lerp_to_gamma(hue, strength)
 }

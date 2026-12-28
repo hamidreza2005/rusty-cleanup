@@ -6,16 +6,19 @@ mod views;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    let data_dir = rusty_cleanup_core::platform::app_data_dir();
+    // `rusty-cleanup.exe D:\Games` starts by scanning that folder.
+    let folder = std::env::args_os().nth(1).and_then(|f| std::path::absolute(f).ok());
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Rusty Cleanup")
             .with_inner_size([1200.0, 760.0])
             .with_min_inner_size([760.0, 480.0])
             .with_icon(icon()),
-        persistence_path: rusty_cleanup_core::platform::app_data_dir().map(|d| d.join("settings.ron")),
+        persistence_path: data_dir.as_ref().map(|d| d.join("settings.ron")),
         ..Default::default()
     };
-    eframe::run_native("Rusty Cleanup", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+    eframe::run_native("Rusty Cleanup", options, Box::new(|cc| Ok(Box::new(app::App::new(cc, data_dir, folder)))))
 }
 
 /// A little treemap, drawn here so there is no image file to ship.

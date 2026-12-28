@@ -10,3 +10,7 @@ opener = { version = "0.9.0", features = ["reveal"] }
 rfd = "0.18.0"
 rusty-cleanup-core = { path = "../core" }
 serde = { version = "1.0.230", features = ["derive"] }
+
+[dev-dependencies]
+egui_kittest = { version = "0.38", features = ["eframe", "wgpu", "snapshot"] }
+tempfile = "3.27.0"

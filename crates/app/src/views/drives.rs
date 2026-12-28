@@ -1,4 +1,4 @@
-use super::{bar, size, warning};
+use super::{bar, size, warn};
 use crate::app::{Action, ScanJob, Scanned};
 use eframe::egui::{self, Ui};
 use rusty_cleanup_core::drives::Drive;
@@ -95,8 +95,11 @@ fn summary(ui: &mut Ui, d: &Scanned) {
             if more > 0 {
                 text += &format!("\n…and {more} more");
             }
-            let count = format::count(d.unreadable.len() as u64);
-            ui.colored_label(warning(ui), format!("⚠ {count} folders couldn't be read")).on_hover_text(text);
+            let count = match d.unreadable.len() {
+                1 => "1 folder".to_string(),
+                n => format!("{} folders", format::count(n as u64)),
+            };
+            warn(ui, format!("{count} couldn't be read")).on_hover_text(text);
         }
         if let Some(drive) = &d.drive {
             let missing = drive.used() as i64 - root.alloc as i64;

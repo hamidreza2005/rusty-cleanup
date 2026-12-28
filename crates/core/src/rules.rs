@@ -40,6 +40,14 @@ pub struct Rule {
     older_than_days: u32,
 }
 
+impl Rule {
+    /// Whether it makes sense to mark every hit at once. Things like virtual
+    /// machines or films deserve a decision each.
+    pub fn in_bulk(&self) -> bool {
+        self.verdict == Verdict::Safe || (self.verdict == Verdict::Yours && (self.project || self.contents))
+    }
+}
+
 #[derive(Deserialize)]
 struct RuleFile {
     rule: Vec<Rule>,

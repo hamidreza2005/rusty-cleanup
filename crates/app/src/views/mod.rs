@@ -21,12 +21,22 @@ pub use format::size;
 
 pub const ROW: f32 = 20.0;
 
+pub fn utc_offset() -> i32 {
+    static OFFSET: std::sync::LazyLock<i32> = std::sync::LazyLock::new(rusty_cleanup_core::platform::local_offset_secs);
+    *OFFSET
+}
+
+/// Local date.
+pub fn date(unix: u32) -> String {
+    format::date(unix, utc_offset())
+}
+
 pub fn items(n: usize) -> String {
     if n == 1 { "1 item".into() } else { format!("{} items", format::count(n as u64)) }
 }
 
 /// Text colours that stay readable on both themes.
-pub fn warning(ui: &Ui) -> Color32 {
+fn warning(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode { Color32::from_rgb(0xfb, 0xb3, 0x15) } else { Color32::from_rgb(0x8a, 0x5a, 0x00) }
 }
 
@@ -38,13 +48,53 @@ fn good(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode { Color32::from_rgb(0x4c, 0xcf, 0x5f) } else { Color32::from_rgb(0x00, 0x6c, 0x10) }
 }
 
-/// Icon, wording and colour of a verdict. Never colour alone.
-pub fn verdict(ui: &Ui, v: Verdict) -> (&'static str, &'static str, Color32) {
+/// Wording and colour of a verdict. Shown with its [`icon`], never by colour
+/// alone.
+pub fn verdict(ui: &Ui, v: Verdict) -> (Icon, &'static str, Color32) {
     match v {
-        Verdict::Safe => ("✔", "Safe to clear", good(ui)),
-        Verdict::Yours => ("❓", "Your call", warning(ui)),
-        Verdict::Leave => ("🔒", "Leave alone", ui.visuals().weak_text_color()),
+        Verdict::Safe => (Icon::Tick, "Safe to clear", good(ui)),
+        Verdict::Yours => (Icon::Letter("?"), "Your call", warning(ui)),
+        Verdict::Leave => (Icon::Bar, "Leave alone", ui.visuals().weak_text_color()),
     }
+}
+
+/// Small signs in a circle. Drawn, because not every font has the symbols.
+#[derive(Clone, Copy)]
+pub enum Icon {
+    Tick,
+    Bar,
+    Letter(&'static str),
+}
+
+pub fn icon(ui: &mut Ui, icon: Icon, color: Color32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(14.0), egui::Sense::hover());
+    let (c, p) = (rect.center(), ui.painter());
+    let line = egui::Stroke::new(1.6, color);
+    p.circle_stroke(c, 6.3, egui::Stroke::new(1.2, color));
+    match icon {
+        Icon::Tick => {
+            let bend = c + egui::vec2(-0.8, 2.6);
+            p.line_segment([c + egui::vec2(-3.2, 0.2), bend], line);
+            p.line_segment([bend, c + egui::vec2(3.2, -2.6)], line);
+        }
+        Icon::Bar => {
+            p.line_segment([c - egui::vec2(3.2, 0.0), c + egui::vec2(3.2, 0.0)], line);
+        }
+        Icon::Letter(l) => {
+            p.text(c, egui::Align2::CENTER_CENTER, l, egui::FontId::proportional(10.5), color);
+        }
+    }
+    response
+}
+
+/// A line of text that needs attention.
+pub fn warn(ui: &mut Ui, text: impl Into<String>) -> egui::Response {
+    let color = warning(ui);
+    ui.horizontal(|ui| {
+        icon(ui, Icon::Letter("!"), color);
+        ui.colored_label(color, text.into())
+    })
+    .inner
 }
 
 /// The delete-list tick box. Things inside a marked folder show as ticked too.
@@ -60,8 +110,8 @@ pub fn mark_box(ui: &mut Ui, data: &Scanned, marks: &Marks, id: NodeId, actions:
 
 pub fn badge(ui: &mut Ui, data: &Scanned, id: NodeId) {
     if let Some(f) = data.finding(id) {
-        let (icon, word, color) = verdict(ui, f.rule.verdict);
-        ui.colored_label(color, icon).on_hover_text(format!("{word}: {}\n{}", f.rule.title, f.rule.note));
+        let (sign, word, color) = verdict(ui, f.rule.verdict);
+        icon(ui, sign, color).on_hover_text(format!("{word}: {}\n{}", f.rule.title, f.rule.note));
     }
 }
 
@@ -100,6 +150,7 @@ pub fn file_table(
         .striped(true)
         .auto_shrink(false)
         .sense(egui::Sense::click())
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
         .column(Column::exact(22.0))
         .column(Column::initial(280.0).at_least(120.0).resizable(true).clip(true))
         .column(Column::exact(80.0))
@@ -107,9 +158,7 @@ pub fn file_table(
         .column(Column::remainder().clip(true))
         .header(ROW, |mut h| {
             for title in ["", "Name", "Size", "Changed", "Folder"] {
-                h.col(|ui| {
-                    ui.strong(title);
-                });
+                h.col(|ui| heading(ui, title));
             }
         })
         .body(|body| {
@@ -123,7 +172,7 @@ pub fn file_table(
                 });
                 number(&mut row, size(node.alloc));
                 row.col(|ui| {
-                    ui.weak(format::date(node.modified));
+                    ui.weak(date(node.modified));
                 });
                 row.col(|ui| {
                     let folder = data.tree.parent(id).map(|p| data.tree.path(p)).unwrap_or_default();
@@ -137,6 +186,15 @@ pub fn file_table(
                 item_menu(&r, data, id, false, actions);
             });
         });
+}
+
+/// Column title, on the same side as the values below it.
+pub fn heading(ui: &mut Ui, title: &str) {
+    if matches!(title, "Size" | "Files" | "Change") {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.strong(title));
+    } else {
+        ui.strong(title);
+    }
 }
 
 pub fn number(row: &mut TableRow<'_, '_>, text: String) {

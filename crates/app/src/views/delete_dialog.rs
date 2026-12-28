@@ -2,7 +2,7 @@
 //! button the user has to click. Approvals are made nowhere else.
 
 use super::dupes::DupesView;
-use super::{danger, items, size, warning};
+use super::{danger, items, size, warn};
 use crate::app::{DeleteJob, Scanned};
 use eframe::egui::{self, RichText, Ui};
 use rusty_cleanup_core::delete::{Approval, BinApproval, Mode, Outcome};
@@ -105,7 +105,7 @@ fn review(ui: &mut Ui, list: &[Item], lost: &[String], mode: &mut Mode, asking_a
     if !lost.is_empty() {
         let names = lost.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
         let more = if lost.len() > 3 { format!(" and {} more", lost.len() - 3) } else { String::new() };
-        ui.colored_label(warning(ui), format!("⚠ You marked every copy of: {names}{more}. No copy will be left."));
+        warn(ui, format!("You marked every copy of: {names}{more}. No copy will be left."));
     }
     ui.add_space(4.0);
     ui.radio_value(mode, Mode::RecycleBin, "Move to the Recycle Bin. You can restore them; space is freed once you empty it.");
@@ -190,7 +190,7 @@ fn done(ui: &mut Ui, list: &[Item], outcomes: &[Outcome], mode: Mode) -> Answer 
     }
     let failed: usize = outcomes.iter().map(|o| o.failure_count).sum();
     if failed > 0 {
-        ui.colored_label(warning(ui), format!("⚠ {} couldn't be deleted:", items(failed)));
+        warn(ui, format!("{} couldn't be deleted:", items(failed)));
         egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
             let shown: Vec<_> = outcomes.iter().flat_map(|o| &o.failures).take(200).collect();
             for f in &shown {
@@ -223,4 +223,115 @@ fn empty_bin(ui: &mut Ui, drive: &std::path::Path, bin: Option<BinInfo>) -> Answ
         }
     });
     answer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use rusty_cleanup_core::delete::{DeleteProgress, run};
+
+    struct State {
+        dialog: DeleteDialog,
+        /// Every answer other than "nothing yet".
+        answers: Vec<Answer>,
+    }
+
+    fn harness<'a>(path: PathBuf) -> Harness<'a, State> {
+        let item = Item { node: NodeId(1), path, size: 5, note: Some("a note".into()) };
+        let dialog =
+            DeleteDialog::Review { items: vec![item], lost: Vec::new(), mode: Mode::RecycleBin, asking_again: false };
+        Harness::new_ui_state(
+            |ui, s: &mut State| {
+                let ctx = ui.ctx().clone();
+                match s.dialog.show(&ctx, None) {
+                    Answer::None => {}
+                    a => s.answers.push(a),
+                }
+            },
+            State { dialog, answers: Vec::new() },
+        )
+    }
+
+    fn click(h: &mut Harness<'_, State>, label: &str) {
+        h.get_by_label_contains(label).click();
+        h.run();
+    }
+
+    #[test]
+    fn showing_the_dialog_approves_nothing() {
+        let mut h = harness("x".into());
+        h.run_steps(30);
+        h.key_press(egui::Key::Enter);
+        h.key_press(egui::Key::Space);
+        h.key_press(egui::Key::Delete);
+        h.run();
+        assert!(h.state().answers.is_empty());
+    }
+
+    #[test]
+    fn cancel_and_escape_only_close() {
+        let mut h = harness("x".into());
+        click(&mut h, "Cancel");
+        assert!(matches!(h.state().answers[..], [Answer::Close]));
+
+        let mut h = harness("x".into());
+        h.run();
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(!h.state().answers.is_empty());
+        assert!(h.state().answers.iter().all(|a| matches!(a, Answer::Close)));
+    }
+
+    #[test]
+    fn recycling_takes_one_click_on_its_button() {
+        let mut h = harness("some file".into());
+        click(&mut h, "Move to Recycle Bin");
+        let [Answer::Delete { items, mode, .. }] = &h.state().answers[..] else { panic!() };
+        assert_eq!(*mode, Mode::RecycleBin);
+        assert_eq!(items[0].path, PathBuf::from("some file"));
+    }
+
+    #[test]
+    fn permanent_deletion_asks_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        std::fs::write(&file, b"x").unwrap();
+
+        let mut h = harness(file.clone());
+        click(&mut h, "Delete permanently. Frees");
+        assert!(h.state().answers.is_empty());
+        click(&mut h, "Delete permanently…");
+        assert!(h.state().answers.is_empty(), "one click must not be enough");
+        click(&mut h, "Go back");
+        click(&mut h, "Delete permanently…");
+        assert!(h.state().answers.is_empty());
+        assert!(file.exists());
+        click(&mut h, "Delete forever");
+        let answer = h.state_mut().answers.pop();
+        let Some(Answer::Delete { approval, mode: Mode::Permanent, .. }) = answer else { panic!() };
+        assert!(file.exists(), "the dialog itself deletes nothing");
+        run(approval, &DeleteProgress::default(), |o| assert!(o.gone));
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn emptying_the_bin_needs_its_button() {
+        let make = || {
+            let mut h = harness("x".into());
+            h.state_mut().dialog = DeleteDialog::EmptyBin { drive: "C:/".into() };
+            h.run();
+            h
+        };
+        let mut h = make();
+        click(&mut h, "Cancel");
+        assert!(matches!(h.state().answers[..], [Answer::Close]));
+        let mut h = make();
+        assert!(h.state().answers.is_empty());
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Empty Recycle Bin").click();
+        h.run();
+        // Only the approval is checked here. It is never carried out.
+        assert!(matches!(h.state().answers[..], [Answer::EmptyBin(_)]));
+    }
 }

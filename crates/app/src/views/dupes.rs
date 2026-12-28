@@ -1,5 +1,5 @@
 use super::largest::min_size_box;
-use super::{bar, item_menu, mark_box, size, warning};
+use super::{bar, item_menu, mark_box, size, warn};
 use crate::app::{Action, DupeJob, Scanned};
 use eframe::egui::{self, RichText, Ui};
 use rusty_cleanup_core::dupes::DupeGroup;
@@ -62,7 +62,11 @@ impl DupesView {
             .filter(|(files, _): &(Vec<_>, _)| files.len() > 1)
             .collect();
         let wasted: u64 = present.iter().map(|(files, g)| spare(files.len(), g)).sum();
-        ui.label(format!("{} sets of identical files. The extra copies use {}.", format::count(present.len() as u64), size(wasted)));
+        let sets = match present.len() {
+            1 => "1 set".to_string(),
+            n => format!("{} sets", format::count(n as u64)),
+        };
+        ui.label(format!("{sets} of identical files. The extra copies use {}.", size(wasted)));
         if self.unreadable > 0 {
             ui.weak(format!("{} files couldn't be read or changed since the scan.", format::count(self.unreadable)));
         }
@@ -106,13 +110,13 @@ fn group(ui: &mut Ui, data: &Scanned, marks: &Marks, files: &[NodeId], g: &DupeG
             actions.push(Action::MarkAll(files[..files.len() - 1].to_vec()));
         }
         if files.iter().all(|&f| marks.covers(&data.tree, f)) {
-            ui.colored_label(warning(ui), "⚠ Every copy is marked");
+            warn(ui, "Every copy is marked");
         }
     });
     for &f in files {
         ui.horizontal(|ui| {
             mark_box(ui, data, marks, f, actions);
-            ui.weak(format::date(data.tree.node(f).modified));
+            ui.weak(super::date(data.tree.node(f).modified));
             let path = data.tree.path(f).display().to_string();
             let r = ui.add(egui::Label::new(path).truncate().sense(egui::Sense::click()));
             if r.double_clicked() {

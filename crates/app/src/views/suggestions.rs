@@ -1,4 +1,4 @@
-use super::{item_menu, items, mark_box, size, verdict};
+use super::{icon, item_menu, items, mark_box, size, verdict};
 use crate::app::{Action, Scanned};
 use eframe::egui::{self, RichText, Ui};
 use rusty_cleanup_core::marks::Marks;
@@ -22,10 +22,11 @@ pub fn show(ui: &mut Ui, data: &Scanned, marks: &Marks, actions: &mut Vec<Action
                 continue;
             }
             let total: u64 = group.iter().map(|f| f.total).sum();
-            let (icon, word, color) = verdict(ui, v);
+            let (sign, word, color) = verdict(ui, v);
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{icon} {word}")).color(color).size(17.0));
+                icon(ui, sign, color);
+                ui.label(RichText::new(word).color(color).size(17.0));
                 ui.label(RichText::new(size(total)).size(17.0));
                 ui.weak(about);
             });
@@ -44,7 +45,7 @@ fn finding(ui: &mut Ui, data: &Scanned, marks: &Marks, f: &Finding, actions: &mu
             ui.add_sized([76.0, 18.0], egui::Label::new(RichText::new(size(f.total)).monospace()));
             ui.strong(&f.rule.title);
             ui.weak(items(f.nodes.len()));
-            if can_mark {
+            if f.rule.in_bulk() {
                 let all = f.nodes.iter().all(|&n| marks.covers(&data.tree, n));
                 let button = egui::Button::new(if all { "All marked" } else { "Mark all" }).small();
                 let hint = "Adds them to the delete list. Nothing is deleted until you review and confirm.";
