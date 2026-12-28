@@ -1,0 +1,285 @@
+# What Rusty Cleanup recognises. First match wins, top to bottom.
+#
+# verdict   safe   - rebuilt or downloaded again when needed
+#           yours  - takes real space, but only you know if you need it
+#           leave  - shown for information, can't be marked
+# paths     fixed locations; {placeholders} come from platform::rule_vars,
+#           and a segment may contain one * wildcard
+# dir_names / file_ext / min_mb    match anywhere outside system folders
+# sibling / contains               only if this item is next to / inside it
+# project   skip hits inside app data and dot-folders, where such a folder is
+#           part of an installed program
+# contents  offer what's inside the folder and keep the folder
+# older_than_days                  with contents: only items unchanged that long
+
+# ---------------------------------------------------------------- leave alone
+
+[[rule]]
+title = "Page file"
+os = "windows"
+verdict = "leave"
+paths = ["{drive}/pagefile.sys", "{drive}/swapfile.sys"]
+note = "Windows' virtual memory. Its size is managed by Windows."
+
+[[rule]]
+title = "Hibernation file"
+os = "windows"
+verdict = "leave"
+paths = ["{drive}/hiberfil.sys"]
+note = "Can't be deleted by hand. Running \"powercfg /h off\" as administrator removes it, but turns off hibernate and Fast Startup."
+
+[[rule]]
+title = "Windows component store"
+os = "windows"
+verdict = "leave"
+paths = ["{windir}/WinSxS"]
+note = "Never delete by hand. \"DISM /Online /Cleanup-Image /StartComponentCleanup\" as administrator shrinks it safely. Most of it is shared with the rest of Windows, so its real size is smaller than shown."
+
+[[rule]]
+title = "Windows installer files"
+os = "windows"
+verdict = "leave"
+paths = ["{windir}/Installer"]
+note = "Needed to update or uninstall programs."
+
+[[rule]]
+title = "Driver store"
+os = "windows"
+verdict = "leave"
+paths = ["{windir}/System32/DriverStore"]
+note = "Deleting here can break your drivers. Disk Cleanup > Clean up system files > Device driver packages removes old ones."
+
+# -------------------------------------------------------------- safe to clear
+
+[[rule]]
+title = "pip cache"
+os = "windows"
+verdict = "safe"
+contents = true
+paths = ["{local}/pip/cache"]
+note = "Downloaded Python packages. pip fetches them again when needed."
+
+[[rule]]
+title = "uv cache"
+os = "windows"
+verdict = "safe"
+contents = true
+paths = ["{local}/uv/cache"]
+note = "Downloaded Python packages. Environments share some of these files, so clearing may free less than shown."
+
+[[rule]]
+title = "npm and Yarn caches"
+os = "windows"
+verdict = "safe"
+contents = true
+paths = ["{local}/npm-cache", "{local}/Yarn/Cache"]
+note = "Downloaded JavaScript packages."
+
+[[rule]]
+title = "Cargo downloads"
+verdict = "safe"
+contents = true
+paths = ["{home}/.cargo/registry/cache", "{home}/.cargo/registry/src", "{home}/.cargo/git/checkouts"]
+note = "Downloaded Rust packages. Cargo fetches them again on the next build."
+
+[[rule]]
+title = "Gradle caches"
+verdict = "safe"
+contents = true
+paths = ["{home}/.gradle/caches", "{home}/.gradle/wrapper/dists"]
+note = "Close Android Studio first. The next build downloads what it needs and will be slow once."
+
+[[rule]]
+title = "Go build cache"
+os = "windows"
+verdict = "safe"
+contents = true
+paths = ["{local}/go-build"]
+note = "Rebuilt on the next compile."
+
+[[rule]]
+title = "Graphics shader caches"
+os = "windows"
+verdict = "safe"
+contents = true
+paths = [
+    "{local}/NVIDIA/DXCache",
+    "{local}/NVIDIA/GLCache",
+    "{locallow}/NVIDIA/PerDriverVersion/DXCache",
+    "{locallow}/NVIDIA/PerDriverVersion/GLCache",
+    "{programdata}/NVIDIA Corporation/NV_Cache",
+    "{local}/D3DSCache",
+    "{local}/AMD/DxCache",
+]
+note = "Rebuilt as you play. The first launch of a game may stutter. A few files stay because the driver has them open."
+
+[[rule]]
+title = "NVIDIA installer leftovers"
+os = "windows"
+verdict = "safe"
+contents = true
+paths = [
+    "{programdata}/NVIDIA Corporation/NVIDIA App/UpdateFramework/ota-artifacts",
+    "{programdata}/NVIDIA Corporation/Downloader",
+    "{drive}/NVIDIA",
+]
+note = "Old driver installers. Not while a driver update is running. May need administrator rights."
+
+[[rule]]
+title = "Browser caches"
+os = "windows"
+verdict = "safe"
+contents = true
+paths = [
+    "{local}/Google/Chrome/User Data/*/Cache",
+    "{local}/Google/Chrome/User Data/*/Code Cache",
+    "{local}/Microsoft/Edge/User Data/*/Cache",
+    "{local}/Microsoft/Edge/User Data/*/Code Cache",
+    "{local}/Mozilla/Firefox/Profiles/*/cache2",
+]
+note = "Close the browser first. Logins, history and bookmarks are not touched."
+
+[[rule]]
+title = "Temporary files"
+os = "windows"
+verdict = "safe"
+contents = true
+older_than_days = 2
+paths = ["{local}/Temp", "{windir}/Temp"]
+note = "Only items unchanged for two days, so programs running now keep theirs."
+
+[[rule]]
+title = "Crash dumps"
+os = "windows"
+verdict = "safe"
+contents = true
+paths = ["{local}/CrashDumps", "{windir}/Minidump", "{windir}/LiveKernelReports"]
+note = "Only useful for investigating a crash."
+
+[[rule]]
+title = "Windows crash dump"
+os = "windows"
+verdict = "safe"
+paths = ["{windir}/MEMORY.DMP"]
+note = "Only useful for investigating a crash. Needs administrator rights."
+
+[[rule]]
+title = "Windows Update downloads"
+os = "windows"
+verdict = "safe"
+contents = true
+paths = ["{windir}/SoftwareDistribution/Download"]
+note = "Updates that were already installed. Needs administrator rights."
+
+# ------------------------------------------------------------------ your call
+
+[[rule]]
+title = "WSL and Docker disks"
+os = "windows"
+verdict = "yours"
+paths = [
+    "{local}/Docker/wsl/disk/docker_data.vhdx",
+    "{local}/Docker/wsl/data/ext4.vhdx",
+    "{local}/Packages/*/LocalState/ext4.vhdx",
+    "{local}/wsl/*/ext4.vhdx",
+]
+note = "Compact, don't delete: deleting destroys everything inside that Linux system or all Docker data. Clean up inside it, run \"wsl --shutdown\", then compact the file with diskpart."
+
+[[rule]]
+title = "conda package cache"
+verdict = "yours"
+paths = ["{home}/miniforge3/pkgs", "{home}/miniconda3/pkgs", "{home}/anaconda3/pkgs", "{home}/mambaforge/pkgs"]
+note = "Better cleared with \"conda clean --all\". Environments share many of these files, so it frees less than shown."
+
+[[rule]]
+title = "AI models"
+verdict = "yours"
+paths = ["{home}/.lmstudio/models", "{home}/.ollama/models", "{home}/.cache/huggingface", "{home}/.cache/torch"]
+note = "Can be downloaded again. LM Studio and Ollama can also remove models one by one."
+
+[[rule]]
+title = "Chrome's built-in AI model"
+os = "windows"
+verdict = "yours"
+paths = ["{local}/Google/Chrome/User Data/OptGuideOnDeviceModel"]
+note = "Chrome may download it again."
+
+[[rule]]
+title = "Android emulator images"
+os = "windows"
+verdict = "yours"
+paths = ["{local}/Android/Sdk/system-images"]
+note = "Emulators built on these stop working. Android Studio's SDK Manager can reinstall them."
+
+[[rule]]
+title = "Phone Link files"
+os = "windows"
+verdict = "yours"
+paths = ["{home}/CrossDevice"]
+note = "Copies of files from your phone. Clear it from the Phone Link settings, and check that nothing exists only here."
+
+[[rule]]
+title = "Old downloads"
+verdict = "yours"
+contents = true
+older_than_days = 90
+paths = ["{home}/Downloads"]
+note = "Items in Downloads that haven't changed for three months."
+
+[[rule]]
+title = "node_modules"
+verdict = "yours"
+project = true
+dir_names = ["node_modules"]
+sibling = "package.json"
+note = "\"npm install\" brings it back."
+
+[[rule]]
+title = "Rust build output"
+verdict = "yours"
+project = true
+dir_names = ["target"]
+sibling = "Cargo.toml"
+note = "\"cargo build\" brings it back."
+
+[[rule]]
+title = "Python environments"
+verdict = "yours"
+project = true
+dir_names = [".venv", "venv", "env"]
+contains = "pyvenv.cfg"
+note = "Can be recreated if the project lists its packages."
+
+[[rule]]
+title = "Virtual machine disks"
+verdict = "yours"
+file_ext = ["vmdk", "vhdx", "vhd", "vdi", "qcow2"]
+min_mb = 1024
+note = "Deleting one destroys that virtual machine. Consider moving it to an external drive."
+
+[[rule]]
+title = "Disc images"
+verdict = "yours"
+file_ext = ["iso", "img"]
+min_mb = 500
+note = "Installer images can usually be downloaded again."
+
+[[rule]]
+title = "Large archives"
+verdict = "yours"
+file_ext = ["zip", "rar", "7z", "tar", "gz", "xz", "zst", "tgz"]
+min_mb = 1024
+note = "Not needed if you've already extracted it."
+
+[[rule]]
+title = "Large videos"
+verdict = "yours"
+file_ext = ["mp4", "mkv", "avi", "mov", "wmv", "webm", "m4v", "ts", "trec"]
+min_mb = 1024
+
+[[rule]]
+title = "Large model files"
+verdict = "yours"
+file_ext = ["gguf", "safetensors", "ckpt", "pth"]
+min_mb = 1024
+note = "Can be downloaded again, unless you trained it yourself."

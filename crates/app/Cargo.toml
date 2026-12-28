@@ -1,0 +1,12 @@
+[package]
+name = "rusty-cleanup"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "system_fonts", "glow", "persistence", "wayland", "x11"] }
+egui_extras = "0.38.1"
+opener = { version = "0.9.0", features = ["reveal"] }
+rfd = "0.18.0"
+rusty-cleanup-core = { path = "../core" }
+serde = { version = "1.0.230", features = ["derive"] }
