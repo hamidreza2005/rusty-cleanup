@@ -13,4 +13,5 @@ serde = { version = "1.0.230", features = ["derive"] }
 
 [dev-dependencies]
 egui_kittest = { version = "0.38", features = ["eframe", "wgpu", "snapshot"] }
+rusty-cleanup-core = { path = "../core", features = ["test-deletes"] }
 tempfile = "3.27.0"

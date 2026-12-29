@@ -8,10 +8,10 @@ mod windows;
 #[cfg(windows)]
 pub use self::windows::*;
 
-#[cfg(unix)]
-mod unix;
-#[cfg(unix)]
-pub use self::unix::*;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use self::linux::*;
 
 /// How strongly a location is guarded against deletion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +46,11 @@ pub struct BinInfo {
     pub items: u64,
 }
 
+/// Why the main folders can't be deleted.
+const MAIN_FOLDER: &str = "This is one of your main folders. Delete things inside it instead.";
+
 /// Rounds a file size up to whole clusters.
+#[cfg(any(windows, test))]
 pub(crate) fn round_up(size: u64, cluster: u64) -> u64 {
     if cluster <= 1 { size } else { size.div_ceil(cluster) * cluster }
 }

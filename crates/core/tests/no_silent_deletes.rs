@@ -39,13 +39,13 @@ fn sources() -> Vec<(String, String)> {
 fn only_approved_code_can_change_files() {
     const DELETE: &str = "core/src/delete.rs";
     const WINDOWS: &str = "core/src/platform/windows.rs";
-    const UNIX: &str = "core/src/platform/unix.rs";
+    const LINUX: &str = "core/src/platform/linux.rs";
     const SNAPSHOT: &str = "core/src/snapshot.rs";
     const HISTORY: &str = "core/src/history.rs";
     const DIALOG: &str = "app/src/views/delete_dialog.rs";
     let allowed: &[(&str, &[(&str, usize)])] = &[
         // The snapshot one removes the app's own oldest saved scans.
-        ("remove_file", &[(DELETE, 1), (WINDOWS, 1), (UNIX, 1), (SNAPSHOT, 1)]),
+        ("remove_file", &[(DELETE, 1), (WINDOWS, 1), (LINUX, 1), (SNAPSHOT, 1)]),
         ("remove_dir", &[(DELETE, 1), (WINDOWS, 1)]),
         ("trash::delete", &[(DELETE, 1)]),
         ("trash::os_limited", &[]),
@@ -70,7 +70,7 @@ fn only_approved_code_can_change_files() {
         ("BinApproval::bin_given_by_user(", &[(DIALOG, 1)]),
         ("delete::run(", &[("app/src/app.rs", 1)]),
         ("delete::empty_bin(", &[("app/src/app.rs", 1)]),
-        ("empty_recycle_bin(", &[(DELETE, 1), (WINDOWS, 1), (UNIX, 1)]),
+        ("empty_recycle_bin(", &[(DELETE, 1), (WINDOWS, 1), (LINUX, 1)]),
     ];
     let sources = sources();
     for (call, places) in allowed {

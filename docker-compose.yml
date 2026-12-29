@@ -1,0 +1,33 @@
+# docker compose run --rm dev                        tests
+# docker compose run --rm dev cargo clippy --locked --workspace --all-targets
+services:
+  dev:
+    build:
+      context: .
+      args:
+        RUST_IMAGE: ${RUST_IMAGE:-rust:slim-trixie}
+    image: rusty-cleanup-dev
+    # Not root: some tests are about what a normal user may do.
+    user: "${UID:-1000}:${GID:-1000}"
+    # Tests delete things, so the container can't write to anything of yours.
+    volumes:
+      - .:/src:ro
+      - ${RC_CACHE:-cache}:/cache
+    working_dir: /src
+    environment:
+      CARGO_HOME: /cache/cargo
+      CARGO_TARGET_DIR: /cache/target
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      HOME: /tmp
+    command: cargo test --locked --workspace
+
+  # docker compose run --rm appimage    the result is in dist/
+  appimage:
+    extends: dev
+    volumes:
+      - ./dist:/dist
+    command: sh packaging/linux/build-appimage.sh
+
+volumes:
+  cache:

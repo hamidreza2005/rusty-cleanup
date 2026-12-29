@@ -11,6 +11,7 @@
 #           part of an installed program
 # contents  offer what's inside the folder and keep the folder
 # older_than_days                  with contents: only items unchanged that long
+# one_by_one  no "Mark all": these are personal files, each needs a decision
 
 # ---------------------------------------------------------------- leave alone
 
@@ -223,6 +224,7 @@ title = "Old downloads"
 verdict = "yours"
 contents = true
 older_than_days = 90
+one_by_one = true
 paths = ["{home}/Downloads"]
 note = "Items in Downloads that haven't changed for three months."
 

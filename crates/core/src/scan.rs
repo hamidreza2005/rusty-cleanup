@@ -59,6 +59,34 @@ pub fn scan_entry(root: &Path, progress: &Progress) -> Result<Entry, ScanError> 
     if progress.is_cancelled() { Err(ScanError::Cancelled) } else { Ok(entry) }
 }
 
+/// What is at a path right now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Measured {
+    pub bytes: u64,
+    pub files: u64,
+    pub is_file: bool,
+}
+
+/// Like a scan, but only for the totals. Fails if any part can't be read,
+/// because the totals would be too low. A link counts as nothing.
+pub fn measure(path: &Path, progress: &Progress) -> Result<Measured, ScanError> {
+    let unreadable = |source| ScanError::Unreadable { path: path.to_path_buf(), source };
+    let md = fs::symlink_metadata(path).map_err(unreadable)?;
+    if md.is_symlink() {
+        return Ok(Measured::default());
+    }
+    if !md.is_dir() {
+        let bytes = platform::allocated_size(|| path.to_path_buf(), &md, platform::cluster_size(path));
+        return Ok(Measured { bytes, files: 1, is_file: true });
+    }
+    let before = progress.unreadable.load(Relaxed);
+    let entry = scan_entry(path, progress)?;
+    if progress.unreadable.load(Relaxed) != before {
+        return Err(unreadable(std::io::ErrorKind::PermissionDenied.into()));
+    }
+    Ok(Measured { bytes: entry.alloc, files: entry.files.into(), is_file: false })
+}
+
 /// Folder nesting turns into call depth, so the threads get roomy stacks.
 fn pool() -> &'static rayon::ThreadPool {
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();

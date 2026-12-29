@@ -1,20 +1,27 @@
-//! Deleting. Two things stand in front of it:
+//! Deleting. Three things stand in front of it:
 //!
 //! 1. An [`Approval`], the only way to start. It is made in exactly one place,
 //!    the button in the app's confirmation dialog. `tests/no_silent_deletes.rs`
 //!    fails if that changes.
-//! 2. The guard in [`check`], which refuses system locations even then.
+//! 2. The guard in [`check`], which refuses system locations and main folders
+//!    even then.
+//! 3. A fresh look at everything on the list, before the first item goes: it
+//!    must not have grown, and together it must be within the [`limits`]. If
+//!    that can't be checked, nothing is deleted.
 //!
 //! Everything that goes is written to the [`Log`]. A log that can't be written
 //! doesn't stop the deletion: the disk may be full, which is why people use
 //! this app. The outcome says so instead.
 
+use crate::format::size;
 use crate::history::{Entry, How, Log, Status};
-use crate::platform::{self, Guard, Protected};
+use crate::limits::{self, LIMITS, Level, Limits};
+use crate::platform::{self, BinInfo, Guard, Protected};
+use crate::scan::{self, Measured};
 use crate::tree::path_within;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
@@ -35,40 +42,65 @@ pub struct Listed {
 /// Proof that the user was shown these exact items and chose to delete them.
 /// Used up by [`run`], so one "yes" can never delete twice.
 pub struct Approval {
+    scanned: PathBuf,
     items: Vec<Listed>,
     mode: Mode,
+    typed: String,
 }
 
 impl Approval {
     /// Call this only from the handler of the user's click on the final
-    /// confirmation button, with the items that were on screen.
-    pub fn given_by_user(items: Vec<Listed>, mode: Mode) -> Self {
-        Approval { items, mode }
+    /// confirmation button, with the items that were on screen. `scanned` is
+    /// the folder whose scan they were picked from, and `typed` what the user
+    /// typed if the list was big enough to ask.
+    pub fn given_by_user(scanned: PathBuf, items: Vec<Listed>, mode: Mode, typed: String) -> Self {
+        Approval { scanned, items, mode, typed }
     }
 }
 
 /// Proof that the user chose to empty the Recycle Bin of this drive.
 pub struct BinApproval {
     drive: PathBuf,
+    shown: u64,
+    typed: String,
 }
 
 impl BinApproval {
-    /// Same rule as [`Approval::given_by_user`].
-    pub fn bin_given_by_user(drive: PathBuf) -> Self {
-        BinApproval { drive }
+    /// Same rule as [`Approval::given_by_user`]. `shown` is the size of the
+    /// bin the user was told.
+    pub fn bin_given_by_user(drive: PathBuf, shown: u64, typed: String) -> Self {
+        BinApproval { drive, shown, typed }
     }
 }
 
 /// Deletes the approved items one after another, handing over each result.
-pub fn run(approval: Approval, log: &Log, progress: &DeleteProgress, mut done: impl FnMut(Outcome)) {
-    for item in &approval.items {
+pub fn run(approval: Approval, log: &Log, progress: &DeleteProgress, done: impl FnMut(Outcome)) {
+    let used = platform::used_space(&approval.scanned);
+    run_within(approval, &LIMITS, used, log, progress, done)
+}
+
+/// [`run`] with the limits and the fill of the drive given, so tests can try
+/// them on small files.
+fn run_within(
+    approval: Approval,
+    limits: &Limits,
+    used: Option<u64>,
+    log: &Log,
+    progress: &DeleteProgress,
+    mut done: impl FnMut(Outcome),
+) {
+    let cleared = clear(&approval, limits, used, progress);
+    for (item, cleared) in approval.items.iter().zip(cleared) {
         if progress.is_cancelled() {
             break;
         }
         let how = How::from(approval.mode);
         let announced = log.add(&Entry::started(how, &item.path, item.size));
         let freed_before = progress.freed.load(Relaxed);
-        let mut outcome = delete(&item.path, approval.mode, progress);
+        let mut outcome = match cleared {
+            Ok(()) => delete(&item.path, approval.mode, item.size.saturating_add(limits.growth), progress),
+            Err(why) => Outcome::refused(&item.path, why),
+        };
         let freed = progress.freed.load(Relaxed) - freed_before;
         let (status, size) = match approval.mode {
             _ if outcome.gone => (Status::Deleted, if how == How::Permanent { freed } else { item.size }),
@@ -94,12 +126,101 @@ pub struct BinOutcome {
     pub not_logged: Option<String>,
 }
 
+/// Everything that is checked before the first item is touched. One answer
+/// per item.
+fn clear(approval: &Approval, limits: &Limits, used: Option<u64>, progress: &DeleteProgress) -> Vec<Result<(), String>> {
+    let none = |why: &str| vec![Err(why.to_string()); approval.items.len()];
+    if let Some(why) = platform::deleting_blocked() {
+        return none(why);
+    }
+    let Some(used) = used else {
+        return none("Can't tell how full the drive is, so nothing was deleted.");
+    };
+    progress.checking.store(true, Relaxed);
+    let looked: Vec<_> = approval.items.iter().map(|i| inspect(&approval.scanned, i, limits, progress)).collect();
+    progress.checking.store(false, Relaxed);
+
+    // The limits count for the list as a whole, or many small items would slip
+    // past them.
+    let passed = || looked.iter().flatten();
+    let bytes = passed().map(|m| m.bytes).fold(0, u64::saturating_add);
+    let files = passed().map(|m| m.files).fold(0, u64::saturating_add);
+    let single_file = approval.items.len() == 1 && passed().all(|m| m.is_file);
+    let shown = approval.items.iter().map(|i| i.size).fold(0, u64::saturating_add);
+    let refusal = match limits.level(bytes, files, single_file, used) {
+        Level::TooBig => Some("Together this is more than half of what is on the drive. Delete it in smaller parts."),
+        Level::Big if approval.typed.trim() != limits::word(shown) => {
+            Some("This is a big deletion, so its size has to be typed. Review it again.")
+        }
+        _ => None,
+    };
+    looked.into_iter().map(|m| m.and_then(|_| refusal.map_or(Ok(()), |why| Err(why.to_string())))).collect()
+}
+
+/// A fresh look at one item.
+fn inspect(scanned: &Path, item: &Listed, limits: &Limits, progress: &DeleteProgress) -> Result<Measured, String> {
+    let resolved = check(&item.path)?;
+    in_scan(scanned, &item.path)?;
+    let now = scan::measure(&resolved, &progress.measure)
+        .map_err(|_| "Some of it can't be read, so its size can't be checked. It was left alone.".to_string())?;
+    if now.bytes > item.size.saturating_add(limits.growth) {
+        return Err(format!(
+            "It grew from {} to {} since you reviewed it, so it was left alone.",
+            size(item.size),
+            size(now.bytes)
+        ));
+    }
+    Ok(now)
+}
+
+/// The item must still be where the scan found it: inside the scanned folder,
+/// with no folder on the way swapped for a link to somewhere else.
+fn in_scan(scanned: &Path, path: &Path) -> Result<(), String> {
+    if path_within(scanned, path) {
+        return Err("This is what you scanned. Delete things inside it instead.".into());
+    }
+    if !path_within(path, scanned) || path.components().any(|c| c == Component::ParentDir) {
+        return Err("It is not part of the scan.".into());
+    }
+    // Scans never follow links, so there were none below the scanned folder.
+    for folder in path.ancestors().skip(1).take_while(|folder| !path_within(scanned, folder)) {
+        if !fs::symlink_metadata(folder).is_ok_and(|md| !md.is_symlink()) {
+            return Err("A folder on the way to it has changed since the scan, so it was left alone.".into());
+        }
+    }
+    Ok(())
+}
+
+/// Whether the bin may be emptied.
+fn clear_bin(approval: &BinApproval, limits: &Limits, bin: Option<BinInfo>, used: Option<u64>) -> Result<(), String> {
+    if let Some(why) = platform::deleting_blocked() {
+        return Err(why.into());
+    }
+    let (Some(bin), Some(used)) = (bin, used) else {
+        return Err("Can't tell how much is in it, so nothing was erased.".into());
+    };
+    if bin.bytes > approval.shown.saturating_add(limits.growth) {
+        return Err("More was put in it since you looked, so nothing was erased.".into());
+    }
+    // However full it is, a bin must stay possible to empty, so typing is the
+    // most that is asked.
+    if limits.level(bin.bytes, bin.items, false, used) != Level::Normal && approval.typed.trim() != limits::word(approval.shown)
+    {
+        return Err("There is a lot in it, so its size has to be typed.".into());
+    }
+    Ok(())
+}
+
 /// Permanently deletes what is in the approved drive's Recycle Bin.
 pub fn empty_bin(approval: BinApproval, log: &Log) -> BinOutcome {
-    let size = platform::recycle_bin_info(&approval.drive).unwrap_or_default().bytes;
+    let bin = platform::recycle_bin_info(&approval.drive);
+    let used = platform::used_space(&approval.drive);
+    let size = bin.unwrap_or_default().bytes;
     let entry = |status, size| Entry { status, ..Entry::started(How::EmptiedBin, &approval.drive, size) };
     let announced = log.add(&entry(Status::Started, size));
-    let error = platform::empty_recycle_bin(&approval.drive).err();
+    let error = clear_bin(&approval, &LIMITS, bin, used)
+        .and_then(|()| platform::empty_recycle_bin(&approval.drive))
+        .err();
     let result = log.add(&match &error {
         None => entry(Status::Deleted, size),
         Some(e) => Entry { problems: 1, reason: Some(e.clone()), ..entry(Status::Failed, 0) },
@@ -148,11 +269,19 @@ pub struct DeleteProgress {
     pub freed: AtomicU64,
     current: Mutex<PathBuf>,
     cancelled: AtomicBool,
+    checking: AtomicBool,
+    measure: scan::Progress,
 }
 
 impl DeleteProgress {
     pub fn cancel(&self) {
         self.cancelled.store(true, Relaxed);
+        self.measure.cancel();
+    }
+    /// While everything is being looked at again before deleting: the number
+    /// of files looked at.
+    pub fn checking(&self) -> Option<u64> {
+        self.checking.load(Relaxed).then(|| self.measure.files.load(Relaxed))
     }
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Relaxed)
@@ -190,6 +319,17 @@ pub struct Outcome {
 const KEEP_FAILURES: usize = 50;
 
 impl Outcome {
+    fn new(path: &Path) -> Self {
+        Outcome { path: path.to_path_buf(), gone: false, failures: Vec::new(), failure_count: 0, not_logged: None }
+    }
+
+    /// An item that was not touched at all.
+    fn refused(path: &Path, why: String) -> Self {
+        let mut outcome = Outcome::new(path);
+        outcome.fail(path, why);
+        outcome
+    }
+
     fn fail(&mut self, path: &Path, reason: String) {
         self.failure_count += 1;
         if self.failures.len() < KEEP_FAILURES {
@@ -200,14 +340,8 @@ impl Outcome {
 
 /// Deletes one item. Problems end up in the outcome; one locked file doesn't
 /// stop the rest of its folder from going.
-fn delete(path: &Path, mode: Mode, progress: &DeleteProgress) -> Outcome {
-    let mut outcome = Outcome {
-        path: path.to_path_buf(),
-        gone: false,
-        failures: Vec::new(),
-        failure_count: 0,
-        not_logged: None,
-    };
+fn delete(path: &Path, mode: Mode, most: u64, progress: &DeleteProgress) -> Outcome {
+    let mut outcome = Outcome::new(path);
     progress.set_current(path);
     // Checked again here, right before acting, whatever the UI did earlier.
     let resolved = match check(path) {
@@ -224,17 +358,29 @@ fn delete(path: &Path, mode: Mode, progress: &DeleteProgress) -> Outcome {
             }
         }
         Mode::Permanent => {
-            let cluster = platform::cluster_size(&resolved);
-            remove(&resolved, cluster, progress, &mut outcome);
+            let mut walk = Walk {
+                cluster: platform::cluster_size(&resolved),
+                stop_at: progress.freed.load(Relaxed).saturating_add(most),
+                stopped: false,
+            };
+            remove(&resolved, &mut walk, progress, &mut outcome);
         }
     }
     outcome.gone = matches!(fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound);
     outcome
 }
 
+/// One permanent deletion under way.
+struct Walk {
+    cluster: u64,
+    /// Freeing more than this means far more is there than was confirmed.
+    stop_at: u64,
+    stopped: bool,
+}
+
 /// Returns whether `path` is completely gone.
-fn remove(path: &Path, cluster: u64, progress: &DeleteProgress, outcome: &mut Outcome) -> bool {
-    if progress.is_cancelled() {
+fn remove(path: &Path, walk: &mut Walk, progress: &DeleteProgress, outcome: &mut Outcome) -> bool {
+    if progress.is_cancelled() || walk.stopped {
         return false;
     }
     // Looked up fresh on every level: a link must be removed, never entered.
@@ -255,7 +401,7 @@ fn remove(path: &Path, cluster: u64, progress: &DeleteProgress, outcome: &mut Ou
             Ok(items) => {
                 for item in items {
                     match item {
-                        Ok(item) => emptied &= remove(&item.path(), cluster, progress, outcome),
+                        Ok(item) => emptied &= remove(&item.path(), walk, progress, outcome),
                         Err(e) => {
                             outcome.fail(path, reason(&e));
                             emptied = false;
@@ -275,7 +421,12 @@ fn remove(path: &Path, cluster: u64, progress: &DeleteProgress, outcome: &mut Ou
         }
         retry_writable(path, |p| fs::remove_dir(p))
     } else {
-        let size = platform::allocated_size(|| path.to_path_buf(), &md, cluster);
+        let size = platform::allocated_size(|| path.to_path_buf(), &md, walk.cluster);
+        if progress.freed.load(Relaxed).saturating_add(size) > walk.stop_at {
+            walk.stopped = true;
+            outcome.fail(path, "There is much more here than you confirmed, so deleting stopped.".into());
+            return false;
+        }
         let r = retry_writable(path, |p| fs::remove_file(p));
         if r.is_ok() {
             progress.files.fetch_add(1, Relaxed);
@@ -344,8 +495,185 @@ mod tests {
     use super::*;
     use std::fs::{create_dir_all, write};
 
+    #[cfg(windows)]
     fn permanently(path: &Path) -> Outcome {
-        delete(path, Mode::Permanent, &DeleteProgress::default())
+        delete(path, Mode::Permanent, u64::MAX, &DeleteProgress::default())
+    }
+
+    /// An approval as the dialog would make it, for items inside `scanned`.
+    fn approve(scanned: &Path, items: &[(&Path, u64)], typed: &str) -> Approval {
+        let listed = items.iter().map(|&(path, size)| Listed { path: path.to_path_buf(), size }).collect();
+        Approval::given_by_user(scanned.to_path_buf(), listed, Mode::Permanent, typed.into())
+    }
+
+    const MB: u64 = 1 << 20;
+
+    /// The real rules, scaled down to sizes a test can make.
+    const SMALL: Limits =
+        Limits { big_bytes: 4 * MB, big_files: 5, share_floor: 2 * MB, refuse_floor: 3 * MB, growth: MB };
+
+    /// Runs with [`SMALL`] limits and returns why things were refused.
+    fn run_small(approval: Approval, used: Option<u64>) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut refused = Vec::new();
+        run_within(approval, &SMALL, used, &Log::new(Some(dir.path())), &DeleteProgress::default(), |o| {
+            refused.extend(o.failures.into_iter().map(|f| f.reason));
+        });
+        refused
+    }
+
+    #[test]
+    fn a_big_list_needs_its_size_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        // Six files are over the limit on files, together and not alone.
+        let files: Vec<PathBuf> = (0..6).map(|i| r.join(format!("f{i}"))).collect();
+        files.iter().for_each(|f| write(f, vec![1; 1000]).unwrap());
+        let items: Vec<(&Path, u64)> = files.iter().map(|f| (f.as_path(), 4096)).collect();
+
+        for typed in ["", "2", "delete"] {
+            let refused = run_small(approve(r, &items, typed), Some(1000 * MB));
+            assert_eq!(refused.len(), 6, "typed {typed:?}");
+            assert!(refused[0].contains("typed"), "{}", refused[0]);
+            assert!(files.iter().all(|f| f.exists()));
+        }
+        assert_eq!(run_small(approve(r, &items, " 1 "), Some(1000 * MB)), Vec::<String>::new());
+        assert!(files.iter().all(|f| !f.exists()));
+    }
+
+    #[test]
+    fn half_the_drive_is_refused_even_when_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        create_dir_all(&folder).unwrap();
+        write(folder.join("big"), vec![1; 5 * MB as usize]).unwrap();
+        let used = Some(8 * MB);
+
+        let refused = run_small(approve(dir.path(), &[(&folder, 5 * MB)], "1"), used);
+        assert!(refused[0].contains("half"), "{refused:?}");
+        assert!(folder.join("big").exists());
+
+        // The one file on its own is something the user sees by name.
+        let file = folder.join("big");
+        assert!(run_small(approve(dir.path(), &[(&file, 5 * MB)], "1"), used).is_empty());
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn nothing_goes_if_the_drive_cannot_be_measured() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        write(&file, b"x").unwrap();
+        let refused = run_small(approve(dir.path(), &[(&file, 4096)], ""), None);
+        assert!(refused[0].contains("how full"), "{refused:?}");
+        assert!(file.exists());
+    }
+
+    #[test]
+    fn what_grew_since_the_review_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        create_dir_all(&folder).unwrap();
+        write(folder.join("new"), vec![1; 2 * MB as usize]).unwrap();
+        let small = dir.path().join("small");
+        write(&small, b"x").unwrap();
+
+        // Reviewed when the folder was still nearly empty.
+        let approval = approve(dir.path(), &[(&folder, 4096), (&small, 4096)], "");
+        let refused = run_small(approval, Some(1000 * MB));
+        assert_eq!(refused.len(), 1);
+        assert!(refused[0].starts_with("It grew from 4.0 KB to 2.0 MB"), "{}", refused[0]);
+        assert!(folder.join("new").exists() && !small.exists());
+    }
+
+    #[test]
+    fn deleting_stops_if_there_is_more_than_was_confirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        create_dir_all(&folder).unwrap();
+        for i in 0..10 {
+            write(folder.join(i.to_string()), vec![1; MB as usize]).unwrap();
+        }
+        let progress = DeleteProgress::default();
+        let out = delete(&folder, Mode::Permanent, 3 * MB, &progress);
+        assert_eq!((out.gone, out.failure_count), (false, 1), "{out:?}");
+        assert_eq!(progress.files.load(Relaxed), 3);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 7);
+    }
+
+    #[test]
+    fn only_things_still_inside_the_scan_can_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let scanned = dir.path().join("scanned");
+        create_dir_all(scanned.join("a")).unwrap();
+        let outside = dir.path().join("outside");
+        write(&outside, b"x").unwrap();
+        write(scanned.join("a/f"), b"x").unwrap();
+
+        for path in [&scanned, &dir.path().to_path_buf(), &outside, &scanned.join("a/../../outside")] {
+            assert!(!run_small(approve(&scanned, &[(path, 4096)], ""), Some(1000 * MB)).is_empty(), "{path:?}");
+        }
+        assert!(outside.exists() && scanned.join("a/f").exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_folder_swapped_for_a_link_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scanned, precious) = (dir.path().join("scanned"), dir.path().join("precious"));
+        create_dir_all(&scanned).unwrap();
+        create_dir_all(&precious).unwrap();
+        write(precious.join("f"), b"x").unwrap();
+        std::os::unix::fs::symlink(&precious, scanned.join("a")).unwrap();
+
+        let refused = run_small(approve(&scanned, &[(&scanned.join("a/f"), 4096)], ""), Some(1000 * MB));
+        assert!(refused[0].contains("changed since the scan"), "{refused:?}");
+        assert!(precious.join("f").exists());
+    }
+
+    /// Root can read anything, so this needs to run as a normal user.
+    #[test]
+    #[cfg(unix)]
+    fn what_cannot_be_measured_is_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        create_dir_all(folder.join("locked")).unwrap();
+        write(folder.join("f"), b"x").unwrap();
+        fs::set_permissions(folder.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+
+        let refused = run_small(approve(dir.path(), &[(&folder, 4096)], ""), Some(1000 * MB));
+        fs::set_permissions(folder.join("locked"), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(refused[0].contains("can't be read"), "{refused:?}");
+        assert!(folder.join("f").exists());
+    }
+
+    #[test]
+    fn a_full_bin_needs_typing_and_an_unknown_one_stays() {
+        let bin = |bytes, items| Some(BinInfo { bytes, items });
+        let approval = |shown, typed: &str| BinApproval::bin_given_by_user("x".into(), shown, typed.into());
+        let clear = |a: &BinApproval, info, used| clear_bin(a, &SMALL, info, used);
+        let used = Some(1000 * MB);
+
+        assert!(clear(&approval(MB, ""), bin(MB, 1), used).is_ok());
+        assert!(clear(&approval(MB, ""), None, used).is_err());
+        assert!(clear(&approval(MB, ""), bin(MB, 1), None).is_err());
+        assert!(clear(&approval(6 * MB, ""), bin(6 * MB, 1), used).is_err());
+        assert!(clear(&approval(6 * MB, "1"), bin(6 * MB, 1), used).is_ok());
+        // Most of the drive is fine once typed, or the bin could never go.
+        assert!(clear(&approval(900 * MB, "1"), bin(900 * MB, 1), used).is_ok());
+        // Filled up further after the user looked.
+        assert!(clear(&approval(MB, "1"), bin(3 * MB, 1), used).is_err());
+    }
+
+    #[test]
+    fn main_folders_are_refused_but_not_what_is_in_them() {
+        let home = platform::home_dir().unwrap();
+        for name in ["Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos"] {
+            let folder = home.join(name);
+            assert!(!allowed_by_rules(&folder), "{name}");
+            assert!(allowed_by_rules(&folder.join("something")), "{name}");
+        }
     }
 
     #[test]
@@ -432,7 +760,7 @@ mod tests {
         write(dir.path().join("keep"), b"k").unwrap();
 
         let progress = DeleteProgress::default();
-        let out = delete(&victim, Mode::Permanent, &progress);
+        let out = delete(&victim, Mode::Permanent, u64::MAX, &progress);
         assert!(out.gone && out.failures.is_empty(), "{out:?}");
         assert_eq!(progress.files.load(Relaxed), 2);
         assert!(progress.freed.load(Relaxed) >= 5001);
@@ -479,10 +807,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let files: Vec<PathBuf> = ["a", "b", "c"].iter().map(|n| dir.path().join(n)).collect();
         files.iter().for_each(|f| write(f, b"x").unwrap());
-        let listed = |f: &PathBuf| Listed { path: f.clone(), size: 1 };
         let log = Log::new(Some(&dir.path().join("data")));
         let mut seen = Vec::new();
-        let approval = Approval::given_by_user(vec![listed(&files[0]), listed(&files[2])], Mode::Permanent);
+        let approval = approve(dir.path(), &[(&files[0], 1), (&files[2], 1)], "");
         run(approval, &log, &DeleteProgress::default(), |o| {
             assert!(o.not_logged.is_none());
             seen.push((o.path, o.gone));
@@ -492,7 +819,7 @@ mod tests {
 
         let stopped = DeleteProgress::default();
         stopped.cancel();
-        run(Approval::given_by_user(vec![listed(&files[1])], Mode::Permanent), &log, &stopped, |_| panic!("not stopped"));
+        run(approve(dir.path(), &[(&files[1], 1)], ""), &log, &stopped, |_| panic!("not stopped"));
         assert!(files[1].exists());
     }
 
@@ -510,8 +837,9 @@ mod tests {
         let hold = |p: &Path| fs::OpenOptions::new().read(true).share_mode(0).open(p).unwrap();
         let _handles = [hold(&folder.join("busy")), hold(&dir.path().join("stuck"))];
         let names = ["whole", "folder", "stuck"];
-        let listed = names.map(|n| Listed { path: dir.path().join(n), size: 20_000 }).to_vec();
-        run(Approval::given_by_user(listed, Mode::Permanent), &log, &DeleteProgress::default(), |_| {});
+        let paths = names.map(|n| dir.path().join(n));
+        let listed: Vec<(&Path, u64)> = paths.iter().map(|p| (p.as_path(), 20_000)).collect();
+        run(approve(dir.path(), &listed, ""), &log, &DeleteProgress::default(), |_| {});
 
         let mut entries = log.read().unwrap();
         entries.reverse();
@@ -529,7 +857,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("f");
         write(&file, b"x").unwrap();
-        let approval = Approval::given_by_user(vec![Listed { path: file, size: 1 }], Mode::Permanent);
+        let approval = approve(dir.path(), &[(&file, 1)], "");
         let mut said = None;
         run(approval, &Log::new(None), &DeleteProgress::default(), |o| said = o.not_logged);
         assert!(said.is_some());
@@ -544,7 +872,7 @@ mod tests {
         let victim = dir.path().join(&name);
         create_dir_all(&victim).unwrap();
         write(victim.join("f"), b"precious").unwrap();
-        let out = delete(&victim, Mode::RecycleBin, &DeleteProgress::default());
+        let out = delete(&victim, Mode::RecycleBin, u64::MAX, &DeleteProgress::default());
         assert!(out.gone && out.failures.is_empty(), "{out:?}");
         let ours: Vec<_> =
             trash::os_limited::list().unwrap().into_iter().filter(|i| i.name.to_string_lossy() == name).collect();

@@ -16,8 +16,16 @@ thiserror = "2.0.27"
 toml = "1.2.3"
 trash = "5.4.2"
 
+[features]
+# Only for tests. Lets them delete their own scratch folders on Linux, where
+# deleting is still switched off.
+test-deletes = []
+
 [dev-dependencies]
 tempfile = "3.27.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 [target."cfg(windows)".dependencies]
 windows = { version = "0.62.2", features = [

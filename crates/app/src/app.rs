@@ -480,7 +480,7 @@ impl App {
             Action::Copy(path) => ctx.copy_text(path.display().to_string()),
             Action::DismissNotice => self.notice = None,
             Action::ClearMarks => self.marks.clear(),
-            Action::AskEmptyBin => self.dialog = Some(DeleteDialog::EmptyBin { drive: self.bin_drive() }),
+            Action::AskEmptyBin => self.dialog = Some(DeleteDialog::empty_bin(self.bin_drive())),
             Action::RestartElevated => match platform::relaunch_elevated() {
                 Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Err(e) => self.notice = Some(e),
@@ -969,10 +969,11 @@ mod tests {
         f.h.state_mut().mark(&[Tree::ROOT]);
         assert!(f.h.state().marks.is_empty());
         assert!(f.h.state().notice.is_some());
-        let tree = Tree::new(r"C:\".into(), Entry::dir("", vec![Entry::dir("Windows", vec![Entry::file("x", 1)])]));
-        let windows = tree.find(Path::new(r"C:\Windows")).unwrap();
+        let (drive, system) = if cfg!(windows) { (r"C:\", "Windows") } else { ("/", "usr") };
+        let tree = Tree::new(drive.into(), Entry::dir("", vec![Entry::dir(system, vec![Entry::file("x", 1)])]));
+        let system = tree.find(&Path::new(drive).join(system)).unwrap();
         f.h.state_mut().data.as_mut().unwrap().tree = tree;
-        f.h.state_mut().mark(&[windows]);
+        f.h.state_mut().mark(&[system]);
         assert!(f.h.state().marks.is_empty());
     }
 }

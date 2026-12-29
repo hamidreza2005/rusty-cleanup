@@ -1,15 +1,19 @@
-use super::{BinInfo, Guard, Protected, round_up};
+use super::{BinInfo, Guard, MAIN_FOLDER, Protected, round_up};
 use std::env::var_os;
 use std::fs::Metadata;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 use windows::Win32::Foundation::{GetLastError, NO_ERROR};
-use windows::Win32::Storage::FileSystem::{GetCompressedFileSizeW, GetDiskFreeSpaceW, INVALID_FILE_SIZE};
+use windows::Win32::Storage::FileSystem::{
+    GetCompressedFileSizeW, GetDiskFreeSpaceExW, GetDiskFreeSpaceW, INVALID_FILE_SIZE,
+};
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 use windows::Win32::UI::Shell::{
-    IsUserAnAdmin, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW, SHQUERYRBINFO,
-    SHQueryRecycleBinW, ShellExecuteW,
+    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos,
+    IsUserAnAdmin, KF_FLAG_DONT_VERIFY, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW,
+    SHGetKnownFolderPath, SHQUERYRBINFO, SHQueryRecycleBinW, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{PCWSTR, w};
@@ -117,6 +121,49 @@ pub fn rule_vars() -> Vec<(&'static str, PathBuf)> {
     vars
 }
 
+pub fn deleting_blocked() -> Option<&'static str> {
+    None
+}
+
+/// Bytes in use on the drive or share holding the folder `path`.
+pub fn used_space(path: &Path) -> Option<u64> {
+    // Network paths need the trailing backslash that joining nothing adds.
+    let path = wide_verbatim(&path.join(""));
+    let (mut total, mut free) = (0u64, 0u64);
+    // SAFETY: null-terminated string and valid out-pointers.
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(path.as_ptr()), None, Some(&mut total), Some(&mut free)) }.ok()?;
+    Some(total.saturating_sub(free))
+}
+
+/// Folders like Documents, which may have been moved, to another drive or
+/// into OneDrive.
+fn main_folders() -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for id in [
+        &FOLDERID_Desktop,
+        &FOLDERID_Documents,
+        &FOLDERID_Downloads,
+        &FOLDERID_Music,
+        &FOLDERID_Pictures,
+        &FOLDERID_Videos,
+    ] {
+        // SAFETY: a valid folder id. The returned string is read once and then
+        // freed, as the documentation asks.
+        unsafe {
+            if let Ok(path) = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None) {
+                found.push(PathBuf::from(std::ffi::OsString::from_wide(path.as_wide())));
+                CoTaskMemFree(Some(path.0 as *const _));
+            }
+        }
+    }
+    // The usual places too, in case Windows couldn't say.
+    if let Some(home) = home_dir() {
+        found.extend(["Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos"].map(|n| home.join(n)));
+    }
+    found.extend(["OneDrive", "OneDriveConsumer", "OneDriveCommercial"].iter().filter_map(var_os).map(PathBuf::from));
+    found
+}
+
 const APPS: &str = "Installed programs. Uninstall them from Settings > Apps instead.";
 const SYSTEM: &str = "Windows needs this to run.";
 
@@ -180,6 +227,9 @@ pub fn protected_paths(path: &Path) -> Vec<Protected> {
             add(home.join(hive), Guard::Tree, "Your Windows user settings.");
         }
         add(home, Guard::Item, "This is a user's whole profile.");
+    }
+    for folder in main_folders() {
+        add(folder, Guard::Item, MAIN_FOLDER);
     }
     list
 }

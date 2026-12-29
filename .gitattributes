@@ -1,0 +1,3 @@
+# The same line endings everywhere: tests/no_silent_deletes.rs reads the
+# sources, and the build script runs in a Linux container.
+* text=auto eol=lf

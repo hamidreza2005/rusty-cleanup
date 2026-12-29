@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Rusty Cleanup
+Comment=See what fills your drives
+Exec=rusty-cleanup %f
+Icon=rusty-cleanup
+Categories=Utility;
+Terminal=false

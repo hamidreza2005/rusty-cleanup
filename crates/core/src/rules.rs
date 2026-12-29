@@ -38,13 +38,16 @@ pub struct Rule {
     contents: bool,
     #[serde(default)]
     older_than_days: u32,
+    #[serde(default)]
+    one_by_one: bool,
 }
 
 impl Rule {
     /// Whether it makes sense to mark every hit at once. Things like virtual
     /// machines or films deserve a decision each.
     pub fn in_bulk(&self) -> bool {
-        self.verdict == Verdict::Safe || (self.verdict == Verdict::Yours && (self.project || self.contents))
+        !self.one_by_one
+            && (self.verdict == Verdict::Safe || (self.verdict == Verdict::Yours && (self.project || self.contents)))
     }
 }
 
@@ -238,6 +241,14 @@ mod tests {
             assert_eq!(ways, 1, "{} must match in exactly one way", r.title);
             assert!(r.older_than_days == 0 || r.contents, "{}", r.title);
         }
+    }
+
+    #[test]
+    fn personal_files_are_not_marked_in_bulk() {
+        let rules = built_in();
+        let rule = |title: &str| rules.iter().find(|r| r.title == title).expect(title);
+        assert!(!rule("Old downloads").in_bulk());
+        assert!(rule("node_modules").in_bulk() && rule("Gradle caches").in_bulk());
     }
 
     /// Whatever is offered for deletion must get past the guard, and "leave

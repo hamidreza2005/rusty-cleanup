@@ -1,16 +1,18 @@
 //! The only way to delete anything: a list of exactly what will go, and a
-//! button the user has to click. Approvals are made nowhere else.
+//! button the user has to click. Approvals are made nowhere else. A big list
+//! also needs its size typed, and too big a list gets no button at all.
 
 use super::dupes::DupesView;
-use super::{items, size, warn};
+use super::{date, items, size, warn};
 use crate::app::{DeleteJob, Scanned};
 use crate::theme::{bold, bold_font, destructive, padded, palette, primary};
 use eframe::egui::{self, RichText, Role, Stroke, Ui, WidgetInfo};
 use rusty_cleanup_core::delete::{Approval, BinApproval, Listed, Mode, Outcome};
+use rusty_cleanup_core::limits::{self, LIMITS, Level};
 use rusty_cleanup_core::marks::Marks;
-use rusty_cleanup_core::platform::BinInfo;
-use rusty_cleanup_core::{NodeId, format};
-use std::path::PathBuf;
+use rusty_cleanup_core::platform::{self, BinInfo};
+use rusty_cleanup_core::{NodeId, Tree, format};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 
 #[derive(Clone)]
@@ -22,9 +24,59 @@ pub struct Item {
     note: Option<String>,
 }
 
+/// What a list adds up to, and whether that is too much to take lightly.
+pub struct Weight {
+    /// The folder whose scan the items were picked from.
+    scanned: PathBuf,
+    files: u64,
+    level: Level,
+    /// The biggest things that would go.
+    inside: Vec<(PathBuf, u64)>,
+    /// When the latest change among them was made.
+    newest: u32,
+    /// Why none of it can be deleted.
+    stop: Option<&'static str>,
+}
+
+/// How much is on the drive, and so how much is a lot.
+fn weigh(tree: &Tree, list: &[Item], used: Option<u64>) -> Weight {
+    let nodes = || list.iter().map(|i| tree.node(i.node));
+    let files = nodes().map(|n| u64::from(n.files)).sum();
+    let total = list.iter().map(|i| i.size).sum();
+    let single_file = list.len() == 1 && nodes().all(|n| n.is_file());
+    let level = used.map_or(Level::Normal, |used| LIMITS.level(total, files, single_file, used));
+    let stop = platform::deleting_blocked().or(match (used, level) {
+        (None, _) => Some("Can't tell how full the drive is, so nothing can be deleted."),
+        (_, Level::TooBig) => {
+            Some("This is more than half of everything on the drive. Delete it in smaller parts.")
+        }
+        _ => None,
+    });
+    let mut inside: Vec<NodeId> = list
+        .iter()
+        .flat_map(|i| {
+            let children: Vec<_> = tree.children(i.node).collect();
+            if children.is_empty() { vec![i.node] } else { children }
+        })
+        .collect();
+    inside.sort_by_key(|&n| std::cmp::Reverse(tree.node(n).alloc));
+    inside.truncate(5);
+    Weight {
+        scanned: tree.root_path().to_path_buf(),
+        files,
+        level,
+        inside: inside.into_iter().map(|n| (tree.path(n), tree.node(n).alloc)).collect(),
+        newest: nodes().map(|n| n.modified).max().unwrap_or(0),
+        stop,
+    }
+}
+
 pub enum DeleteDialog {
     Review {
         items: Vec<Item>,
+        weight: Weight,
+        /// What is in the box where the size is typed.
+        typed: String,
         lost: Vec<String>,
         mode: Mode,
         /// The extra question before a permanent deletion is on screen.
@@ -38,6 +90,9 @@ pub enum DeleteDialog {
     },
     EmptyBin {
         drive: PathBuf,
+        /// What is on the drive, if it can be told.
+        used: Option<u64>,
+        typed: String,
     },
 }
 
@@ -61,7 +116,13 @@ impl DeleteDialog {
             .collect();
         items.sort_by_key(|i| std::cmp::Reverse(i.size));
         let lost = dupes.losing_all_copies(data, marks);
-        DeleteDialog::Review { items, lost, mode: Mode::RecycleBin, asking_again: false }
+        let weight = weigh(&data.tree, &items, platform::used_space(data.tree.root_path()));
+        DeleteDialog::Review { items, weight, typed: String::new(), lost, mode: Mode::RecycleBin, asking_again: false }
+    }
+
+    pub fn empty_bin(drive: PathBuf) -> Self {
+        let used = platform::used_space(&drive);
+        DeleteDialog::EmptyBin { drive, used, typed: String::new() }
     }
 
     pub fn show(&mut self, ctx: &egui::Context, bin: Option<BinInfo>) -> Answer {
@@ -69,10 +130,12 @@ impl DeleteDialog {
         let shown = egui::Modal::new(egui::Id::unique("delete")).frame(frame).show(ctx, |ui| {
             ui.set_width(580.0);
             match self {
-                DeleteDialog::Review { items, lost, mode, asking_again } => review(ui, items, lost, mode, asking_again),
+                DeleteDialog::Review { items, weight, typed, lost, mode, asking_again } => {
+                    review(ui, items, weight, typed, lost, mode, asking_again)
+                }
                 DeleteDialog::Running(job) => running(ui, job),
                 DeleteDialog::Done { items, outcomes, mode } => done(ui, items, outcomes, *mode),
-                DeleteDialog::EmptyBin { drive } => empty_bin(ui, drive, bin),
+                DeleteDialog::EmptyBin { drive, used, typed } => empty_bin(ui, drive, *used, typed, bin),
             }
         });
         // Clicking outside or pressing Escape always means "no".
@@ -84,46 +147,100 @@ impl DeleteDialog {
     }
 }
 
-fn review(ui: &mut Ui, list: &[Item], lost: &[String], mode: &mut Mode, asking_again: &mut bool) -> Answer {
-    let total = size(list.iter().map(|i| i.size).sum());
+fn review(
+    ui: &mut Ui,
+    list: &[Item],
+    weight: &Weight,
+    typed: &mut String,
+    lost: &[String],
+    mode: &mut Mode,
+    asking_again: &mut bool,
+) -> Answer {
+    let total: u64 = list.iter().map(|i| i.size).sum();
     let count = items(list.len());
+    let files = match weight.files {
+        1 => "1 file".to_string(),
+        n => format!("{} files", format::count(n)),
+    };
+    let big = weight.level == Level::Big;
+    let word = limits::word(total);
+    let mut answer = Answer::None;
 
-    if *asking_again {
-        ui.label(bold(format!("Delete {count} forever?")).size(19.0));
-        ui.label(format!("{total} will be erased. This can't be undone, and nothing goes to the Recycle Bin."));
-        item_list(ui, list, 220.0);
-        let mut go = false;
+    if let Some(why) = weight.stop {
+        ui.label(bold(format!("Can't delete {count}, {}", size(total))).size(19.0));
+        ui.weak(format!("{files} in total"));
+        item_list(ui, list, 260.0);
+        warn(ui, why);
         buttons(ui, |ui| {
-            go = ui.add(destructive("Delete forever")).clicked();
-            if ui.button("Go back").clicked() {
-                *asking_again = false;
+            if ui.button("Cancel").clicked() {
+                answer = Answer::Close;
             }
         });
-        return if go { approve(list, *mode) } else { Answer::None };
+        return answer;
     }
 
-    ui.label(bold(format!("Delete {count}, {total}?")).size(19.0));
-    item_list(ui, list, 300.0);
-    if !lost.is_empty() {
-        let names = lost.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
-        let more = if lost.len() > 3 { format!(" and {} more", lost.len() - 3) } else { String::new() };
-        warn(ui, format!("You marked every copy of: {names}{more}. No copy will be left."));
+    if *asking_again {
+        body(ui, |ui| {
+            ui.label(bold(format!("Delete {count} forever?")).size(19.0));
+            let warning = "This can't be undone, and nothing goes to the Recycle Bin.";
+            ui.label(format!("{} will be erased. {warning}", size(total)));
+            ui.weak(format!("{files} in total"));
+            item_list(ui, list, if big { 90.0 } else { 220.0 });
+            if big {
+                big_delete(ui, weight);
+            }
+        });
+        if big {
+            type_the_size(ui, &word, typed);
+        }
+        buttons(ui, |ui| {
+            let ready = !big || typed.trim() == word;
+            if single_click(&ui.add_enabled(ready, destructive("Delete forever"))) {
+                answer = approve(weight, list, *mode, typed);
+            }
+            if ui.button("Go back").clicked() {
+                *asking_again = false;
+                typed.clear();
+            }
+        });
+        return answer;
     }
-    ui.add_space(4.0);
-    let bin = "You can restore them. The space is freed once you empty the bin.";
-    choice(ui, mode, Mode::RecycleBin, "Move to the Recycle Bin", bin);
-    choice(ui, mode, Mode::Permanent, "Delete permanently", "Frees the space now. Can't be undone.");
-    let mut answer = Answer::None;
+
+    // The size is typed where the last button is.
+    let type_here = big && *mode == Mode::RecycleBin;
+    body(ui, |ui| {
+        ui.label(bold(format!("Delete {count}, {}?", size(total))).size(19.0));
+        ui.weak(format!("{files} in total"));
+        item_list(ui, list, if type_here { 90.0 } else { 300.0 });
+        if !lost.is_empty() {
+            let names = lost.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+            let more = if lost.len() > 3 { format!(" and {} more", lost.len() - 3) } else { String::new() };
+            warn(ui, format!("You marked every copy of: {names}{more}. No copy will be left."));
+        }
+        ui.add_space(4.0);
+        let bin = "You can restore them. The space is freed once you empty the bin.";
+        choice(ui, mode, Mode::RecycleBin, "Move to the Recycle Bin", bin);
+        choice(ui, mode, Mode::Permanent, "Delete permanently", "Frees the space now. Can't be undone.");
+        if type_here {
+            big_delete(ui, weight);
+        }
+    });
+    if type_here {
+        type_the_size(ui, &word, typed);
+    }
     buttons(ui, |ui| {
         match mode {
             Mode::RecycleBin => {
-                if ui.add(primary("Move to Recycle Bin")).clicked() {
-                    answer = approve(list, *mode);
+                let ready = !big || typed.trim() == word;
+                if single_click(&ui.add_enabled(ready, primary("Move to Recycle Bin"))) {
+                    answer = approve(weight, list, *mode, typed);
                 }
             }
             Mode::Permanent => {
                 if ui.add(destructive("Delete permanently…")).clicked() {
                     *asking_again = true;
+                    // Typed again on the next screen, not carried over.
+                    typed.clear();
                 }
             }
         }
@@ -132,6 +249,43 @@ fn review(ui: &mut Ui, list: &[Item], lost: &[String], mode: &mut Mode, asking_a
         }
     });
     answer
+}
+
+/// The part of a dialog that scrolls if the window is small, so that what
+/// comes after it stays on screen.
+fn body(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let most = ui.ctx().content_rect().height() - 180.0;
+    egui::ScrollArea::vertical().id_salt("body").max_height(most).auto_shrink([false, true]).show(ui, add);
+}
+
+/// What is shown before a big deletion: what is really in there.
+fn big_delete(ui: &mut Ui, weight: &Weight) {
+    warn(ui, "This is a big deletion. Check what is in it.");
+    for (path, bytes) in &weight.inside {
+        let right = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 16.0), right, |ui| {
+            ui.weak(RichText::new(size(*bytes)).small());
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(path.display().to_string()).small()).truncate());
+            });
+        });
+    }
+    if weight.newest > 0 {
+        ui.weak(RichText::new(format!("Latest change in it: {}", date(weight.newest))).small());
+    }
+}
+
+fn type_the_size(ui: &mut Ui, word: &str, typed: &mut String) {
+    ui.horizontal(|ui| {
+        let label = ui.label(format!("To confirm, type the size in GB: {word}"));
+        ui.add(egui::TextEdit::singleline(typed).desired_width(80.0)).labelled_by(label.id);
+    });
+}
+
+/// A click that isn't the second half of a double click, which may have been
+/// aimed at what was there before.
+fn single_click(r: &egui::Response) -> bool {
+    r.clicked() && !r.double_clicked() && !r.triple_clicked()
 }
 
 /// One of the ways to delete, as a card to pick.
@@ -172,8 +326,9 @@ fn buttons(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 }
 
 /// The user clicked the final button while looking at `list`.
-fn approve(list: &[Item], mode: Mode) -> Answer {
-    let approval = Approval::given_by_user(list.iter().map(|i| Listed { path: i.path.clone(), size: i.size }).collect(), mode);
+fn approve(weight: &Weight, list: &[Item], mode: Mode, typed: &str) -> Answer {
+    let listed = list.iter().map(|i| Listed { path: i.path.clone(), size: i.size }).collect();
+    let approval = Approval::given_by_user(weight.scanned.clone(), listed, mode, typed.to_string());
     Answer::Delete { approval, items: list.to_vec(), mode }
 }
 
@@ -207,6 +362,10 @@ fn running(ui: &mut Ui, job: &DeleteJob) -> Answer {
     ui.label(bold(title).size(19.0));
     ui.horizontal(|ui| {
         ui.spinner();
+        if let Some(files) = job.progress.checking() {
+            ui.label(format!("First checking what is there now: {} files", format::count(files)));
+            return;
+        }
         ui.label(format!("{} of {} done", job.outcomes.len(), items(job.items.len())));
         if job.mode == Mode::Permanent {
             let (files, freed) = (job.progress.files.load(Relaxed), job.progress.freed.load(Relaxed));
@@ -263,18 +422,31 @@ fn done(ui: &mut Ui, list: &[Item], outcomes: &[Outcome], mode: Mode) -> Answer 
     answer
 }
 
-fn empty_bin(ui: &mut Ui, drive: &std::path::Path, bin: Option<BinInfo>) -> Answer {
-    let bin = bin.unwrap_or_default();
+fn empty_bin(ui: &mut Ui, drive: &Path, used: Option<u64>, typed: &mut String, bin: Option<BinInfo>) -> Answer {
+    let shown = bin.unwrap_or_default();
+    // Never refused for being too big, or a full bin could not be emptied.
+    let level = used.map(|used| LIMITS.level(shown.bytes, shown.items, false, used));
+    let big = level.is_some_and(|l| l != Level::Normal);
+    let word = limits::word(shown.bytes);
     ui.label(bold(format!("Empty the Recycle Bin of {}?", drive.display())).size(19.0));
     ui.label(format!(
         "{}, {}, will be erased, including things other programs put there. This can't be undone.",
-        items(bin.items as usize),
-        size(bin.bytes)
+        items(shown.items as usize),
+        size(shown.bytes)
     ));
+    let stop = platform::deleting_blocked()
+        .or(level.is_none().then_some("Can't tell how full the drive is, so it can't be emptied."));
+    if let Some(why) = stop {
+        warn(ui, why);
+    } else if big {
+        type_the_size(ui, &word, typed);
+    }
     let mut answer = Answer::None;
     buttons(ui, |ui| {
-        if ui.add(destructive("Empty Recycle Bin")).clicked() {
-            answer = Answer::EmptyBin(BinApproval::bin_given_by_user(drive.to_path_buf()));
+        let ready = stop.is_none() && (!big || typed.trim() == word);
+        if single_click(&ui.add_enabled(ready, destructive("Empty Recycle Bin"))) {
+            let approval = BinApproval::bin_given_by_user(drive.to_path_buf(), shown.bytes, typed.clone());
+            answer = Answer::EmptyBin(approval);
         }
         if ui.button("Cancel").clicked() {
             answer = Answer::Close;
@@ -297,10 +469,25 @@ mod tests {
         answers: Vec<Answer>,
     }
 
+    const GB: u64 = 1 << 30;
+
     fn harness<'a>(path: PathBuf) -> Harness<'a, State> {
-        let item = Item { node: NodeId(1), path, size: 5, note: Some("a note".into()) };
-        let dialog =
-            DeleteDialog::Review { items: vec![item], lost: Vec::new(), mode: Mode::RecycleBin, asking_again: false };
+        with(path, 5, Level::Normal, None)
+    }
+
+    /// The review of one item of `bytes`.
+    fn with<'a>(path: PathBuf, bytes: u64, level: Level, stop: Option<&'static str>) -> Harness<'a, State> {
+        let scanned = path.parent().unwrap_or(Path::new("")).to_path_buf();
+        let inside = vec![(path.join("inside"), bytes)];
+        let item = Item { node: NodeId(1), path, size: bytes, note: Some("a note".into()) };
+        let dialog = DeleteDialog::Review {
+            items: vec![item],
+            weight: Weight { scanned, files: 3, level, inside, newest: 1_800_000_000, stop },
+            typed: String::new(),
+            lost: Vec::new(),
+            mode: Mode::RecycleBin,
+            asking_again: false,
+        };
         Harness::new_ui_state(
             |ui, s: &mut State| {
                 let ctx = ui.ctx().clone();
@@ -381,8 +568,10 @@ mod tests {
     fn emptying_the_bin_needs_its_button() {
         let make = || {
             let mut h = harness("x".into());
-            h.state_mut().dialog = DeleteDialog::EmptyBin { drive: "C:/".into() };
-            h.run();
+            h.state_mut().dialog =
+                DeleteDialog::EmptyBin { drive: "C:/".into(), used: Some(GB), typed: String::new() };
+            // The window takes a few frames to settle on its new size.
+            h.run_steps(5);
             h
         };
         let mut h = make();
@@ -394,5 +583,230 @@ mod tests {
         h.run();
         // Only the approval is checked here. It is never carried out.
         assert!(matches!(h.state().answers[..], [Answer::EmptyBin(_)]));
+    }
+
+    fn type_in(h: &mut Harness<'_, State>, text: &str) {
+        h.get_by_role(egui::accesskit::Role::TextInput).focus();
+        h.run();
+        h.get_by_role(egui::accesskit::Role::TextInput).type_text(text);
+        h.run();
+    }
+
+    /// Nothing may come of clicking the button, or of keys pressed around it.
+    fn cannot_get_past(h: &mut Harness<'_, State>, button: &str) {
+        click(h, button);
+        click(h, button);
+        for key in [egui::Key::Enter, egui::Key::Space] {
+            h.key_press(key);
+            h.run();
+        }
+        assert!(h.state().answers.is_empty());
+    }
+
+    #[test]
+    fn a_big_list_needs_its_size_typed_before_recycling() {
+        let mut h = with("a/big".into(), 60 * GB, Level::Big, None);
+        cannot_get_past(&mut h, "Move to Recycle Bin");
+        type_in(&mut h, "6");
+        cannot_get_past(&mut h, "Move to Recycle Bin");
+        type_in(&mut h, "0");
+        click(&mut h, "Move to Recycle Bin");
+        assert!(matches!(h.state().answers[..], [Answer::Delete { mode: Mode::RecycleBin, .. }]));
+    }
+
+    #[test]
+    fn a_big_permanent_deletion_needs_the_size_typed_on_the_last_screen() {
+        let mut h = with("a/big".into(), 60 * GB, Level::Big, None);
+        // Typed on the first screen, it must not count on the last one.
+        type_in(&mut h, "60");
+        click(&mut h, "Delete permanently. Frees");
+        click(&mut h, "Delete permanently…");
+        cannot_get_past(&mut h, "Delete forever");
+        type_in(&mut h, "60");
+        click(&mut h, "Delete forever");
+        assert!(matches!(h.state().answers[..], [Answer::Delete { mode: Mode::Permanent, .. }]));
+    }
+
+    #[test]
+    fn a_list_that_is_too_big_has_no_delete_button() {
+        let mut h = with("a/huge".into(), 600 * GB, Level::TooBig, Some("Too much."));
+        h.run();
+        for button in ["Move to Recycle Bin", "Delete permanently…", "Delete forever"] {
+            assert!(h.query_by_label(button).is_none(), "{button}");
+        }
+        click(&mut h, "Cancel");
+        assert!(matches!(h.state().answers[..], [Answer::Close]));
+    }
+
+    #[test]
+    fn emptying_a_full_bin_needs_its_size_typed() {
+        let mut h = Harness::new_ui_state(
+            |ui, s: &mut State| {
+                let ctx = ui.ctx().clone();
+                crate::theme::install(&ctx);
+                match s.dialog.show(&ctx, Some(BinInfo { bytes: 60 * GB, items: 2 })) {
+                    Answer::None => {}
+                    a => s.answers.push(a),
+                }
+            },
+            State {
+                dialog: DeleteDialog::EmptyBin { drive: "C:/".into(), used: Some(100 * GB), typed: String::new() },
+                answers: Vec::new(),
+            },
+        );
+        h.run();
+        let button = |h: &mut Harness<'_, State>| {
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "Empty Recycle Bin").click();
+            h.run();
+        };
+        button(&mut h);
+        assert!(h.state().answers.is_empty());
+        type_in(&mut h, "60");
+        button(&mut h);
+        assert!(matches!(h.state().answers[..], [Answer::EmptyBin(_)]));
+    }
+
+    /// The smallest window the app allows, with everything a dialog can hold.
+    #[test]
+    fn the_buttons_of_the_fullest_dialog_are_on_screen() {
+        let item = |i: u32| Item {
+            node: NodeId(i),
+            path: format!("folder/item {i}").into(),
+            size: 10 * GB,
+            note: Some("a note".into()),
+        };
+        for (level, mode, asking_again, button) in [
+            (Level::Big, Mode::RecycleBin, false, "Move to Recycle Bin"),
+            (Level::Big, Mode::Permanent, false, "Delete permanently…"),
+            (Level::Big, Mode::Permanent, true, "Delete forever"),
+            (Level::Normal, Mode::RecycleBin, false, "Move to Recycle Bin"),
+        ] {
+            let inside = (0..5).map(|i| (format!("folder/inside {i}").into(), GB)).collect();
+            let dialog = DeleteDialog::Review {
+                items: (0..30).map(item).collect(),
+                weight: Weight { scanned: "".into(), files: 9, level, inside, newest: 1, stop: None },
+                typed: String::new(),
+                lost: vec!["a file".into()],
+                mode,
+                asking_again,
+            };
+            let mut h = Harness::builder().with_size([920.0, 560.0]).build_ui_state(
+                |ui, s: &mut State| {
+                    let ctx = ui.ctx().clone();
+                    crate::theme::install(&ctx);
+                    s.dialog.show(&ctx, None);
+                },
+                State { dialog, answers: Vec::new() },
+            );
+            h.run();
+            let on_screen = |rect: egui::Rect| rect.min.y >= 0.0 && rect.max.y <= 560.0;
+            let rect = h.get_by_label(button).rect();
+            assert!(on_screen(rect), "{button} is at {rect:?}");
+            if let Some(size_box) = h.query_by_role(egui::accesskit::Role::TextInput) {
+                assert!(on_screen(size_box.rect()), "the size box is at {:?}", size_box.rect());
+            }
+        }
+    }
+
+    #[test]
+    fn a_double_click_cannot_delete_permanently() {
+        let cases = [(560.0, 1), (560.0, 30), (800.0, 1), (800.0, 30)];
+        for (step, (height, count)) in [0.05, 0.25].into_iter().flat_map(|step| cases.map(|c| (step, c))) {
+            let item = |i: u32| Item { node: NodeId(i), path: format!("item {i}").into(), size: 1, note: None };
+            let dialog = DeleteDialog::Review {
+                items: (0..count).map(item).collect(),
+                weight: Weight {
+                    scanned: "".into(),
+                    files: 9,
+                    level: Level::Normal,
+                    inside: Vec::new(),
+                    newest: 0,
+                    stop: None,
+                },
+                typed: String::new(),
+                lost: Vec::new(),
+                mode: Mode::Permanent,
+                asking_again: false,
+            };
+            // Events a twentieth of a second apart, so this really is a double
+            // click. Also tried slowly.
+            let mut h = Harness::builder().with_size([920.0, height]).with_step_dt(step).build_ui_state(
+                |ui, s: &mut State| {
+                    let ctx = ui.ctx().clone();
+                    crate::theme::install(&ctx);
+                    match s.dialog.show(&ctx, None) {
+                        Answer::None => {}
+                        a => s.answers.push(a),
+                    }
+                },
+                State { dialog, answers: Vec::new() },
+            );
+            h.run_steps(5);
+            let pos = h.get_by_label("Delete permanently…").rect().center();
+            for _ in 0..2 {
+                h.event(egui::Event::PointerMoved(pos));
+                for pressed in [true, false] {
+                    let button = egui::PointerButton::Primary;
+                    h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() });
+                }
+                h.run_steps(3);
+            }
+            assert!(matches!(h.state().dialog, DeleteDialog::Review { asking_again: true, .. }), "the first click counts");
+            let deleted = h.state().answers.iter().any(|a| matches!(a, Answer::Delete { .. }));
+            assert!(!deleted, "{count} items in a window {height} high, {step} s apart");
+        }
+    }
+
+    #[test]
+    fn the_second_half_of_a_double_click_deletes_nothing() {
+        struct Opening {
+            state: State,
+            open: bool,
+        }
+        let item = Item { node: NodeId(1), path: "x".into(), size: 1, note: None };
+        let dialog = DeleteDialog::Review {
+            items: vec![item],
+            weight: Weight { scanned: "".into(), files: 1, level: Level::Normal, inside: Vec::new(), newest: 0, stop: None },
+            typed: String::new(),
+            lost: Vec::new(),
+            mode: Mode::RecycleBin,
+            asking_again: false,
+        };
+        let mut h = Harness::builder().with_size([920.0, 560.0]).with_step_dt(0.05).build_ui_state(
+            |ui, s: &mut Opening| {
+                let ctx = ui.ctx().clone();
+                crate::theme::install(&ctx);
+                // Like "Review and delete…": the first click opens the dialog.
+                let clicked = ui.input(|i| i.pointer.any_released());
+                if s.open {
+                    match s.state.dialog.show(&ctx, None) {
+                        Answer::None => {}
+                        a => s.state.answers.push(a),
+                    }
+                }
+                s.open |= clicked;
+            },
+            Opening { state: State { dialog, answers: Vec::new() }, open: true },
+        );
+        h.run_steps(5);
+        let pos = h.get_by_label("Move to Recycle Bin").rect().center();
+        h.state_mut().open = false;
+        h.run_steps(5);
+        let click = |h: &mut Harness<'_, Opening>| {
+            h.event(egui::Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                let button = egui::PointerButton::Primary;
+                h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() });
+            }
+            h.step();
+        };
+        click(&mut h);
+        click(&mut h);
+        assert!(h.state().open);
+        assert!(h.state().state.answers.is_empty());
+        // A click of its own does it.
+        h.run_steps(5);
+        click(&mut h);
+        assert_eq!(h.state().state.answers.len(), 1);
     }
 }
