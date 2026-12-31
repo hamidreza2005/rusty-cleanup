@@ -727,6 +727,8 @@ fn compare(s: &mut Scanned, with: &Path) {
     }
 }
 
+mod pictures;
+
 #[cfg(test)]
 mod tests {
     use super::*;
