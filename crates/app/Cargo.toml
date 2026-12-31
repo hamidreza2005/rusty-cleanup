@@ -1,7 +1,29 @@
 [package]
 name = "rusty-cleanup"
+description = "See what fills your drives"
 version.workspace = true
 edition.workspace = true
+repository.workspace = true
+
+# Built by packaging/linux/build-packages.sh.
+[package.metadata.deb]
+maintainer = "hamidreza2005 <hamidreza2005@users.noreply.github.com>"
+section = "utils"
+priority = "optional"
+extended-description = """
+Shows what fills your drives: folders with a map, largest files,
+suggestions, growth since the last scan, and duplicates.
+On Linux it can only look for now. Deleting is switched off."""
+# "$auto" finds what the program links to. The rest it loads while running, so
+# nothing would notice them missing until the window failed to open.
+depends = "$auto, libegl1, libfontconfig1, libgl1, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0"
+# For "Scan a folder" and showing files.
+recommends = "xdg-desktop-portal"
+assets = [
+    ["target/release/rusty-cleanup", "usr/bin/", "755"],
+    ["../../packaging/linux/rusty-cleanup.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/linux/rusty-cleanup.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+]
 
 [dependencies]
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "system_fonts", "glow", "persistence", "wayland", "x11"] }

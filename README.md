@@ -21,7 +21,11 @@ See what fills your drives, and delete what you don't need. A native desktop app
 - More than half of what is on the drive in one go (and at least 20 GB) is refused, unless it is a single file.
 - Everything is measured again just before deleting. What grew by more than 1 GB, or can't be read, is left alone.
 
-## Run it
+## Get it
+
+Downloads are on the [releases page](https://github.com/hamidreza2005/rusty-cleanup/releases): an `.exe` for Windows, an AppImage and a `.deb` for Linux (view only for now).
+
+## Build it
 
 ```powershell
 cargo run --release -p rusty-cleanup
@@ -29,11 +33,10 @@ cargo run --release -p rusty-cleanup
 
 The program ends up in `target\release\rusty-cleanup.exe` and needs nothing else.
 
-On Linux, build an AppImage (only Docker is needed), then run it:
+On Linux, build the AppImage and the `.deb` (only Docker is needed). They end up in `dist/`:
 
 ```sh
-docker compose run --rm appimage
-./dist/rusty-cleanup-x86_64.AppImage              # or with a folder to scan
+docker compose run --rm packages
 ```
 
 Keys on the Folders page: arrows move and open folders, Space or Delete ticks an item for the delete list.
@@ -68,3 +71,17 @@ The container can't write to the project or to anything else of yours, so tests 
 - `crates/core/tests/no_silent_deletes.rs` fails if new code gains a way to delete or change files. Read it before touching anything that deletes.
 - The size limits are in `crates/core/src/limits.rs`.
 - Linux support is planned in `docs/superpowers/specs/2026-12-29-linux-support-design.md`.
+
+## Release a new version
+
+1. Raise `version` in `Cargo.toml`, run `cargo check` so `Cargo.lock` follows, and check `packaging/release-notes.md`.
+2. Commit and push, then push a tag with the same number:
+
+   ```sh
+   git tag -a v0.2.1 -m "Rusty Cleanup 0.2.1"
+   git push origin v0.2.1
+   ```
+
+3. GitHub tests on both systems, builds the three files and makes a **draft** release. Try the files, then publish the draft.
+
+To try the builds without a release, use *Run workflow* on the Release page under Actions.

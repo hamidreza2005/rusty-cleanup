@@ -22,12 +22,19 @@ services:
       HOME: /tmp
     command: cargo test --locked --workspace
 
-  # docker compose run --rm appimage    the result is in dist/
-  appimage:
+  # docker compose run --rm packages    AppImage and .deb, the result is in dist/
+  packages:
     extends: dev
-    volumes:
+    build: !override
+      context: .
+      dockerfile: packaging/linux/Dockerfile
+    image: rusty-cleanup-packages
+    volumes: !override
+      - .:/src:ro
       - ./dist:/dist
-    command: sh packaging/linux/build-appimage.sh
+      - ${RC_PACKAGES_CACHE:-packages-cache}:/cache
+    command: sh packaging/linux/build-packages.sh
 
 volumes:
   cache:
+  packages-cache:
