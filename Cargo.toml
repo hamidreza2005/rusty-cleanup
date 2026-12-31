@@ -6,6 +6,7 @@ members = ["crates/core", "crates/app"]
 version = "0.2.1"
 repository = "https://github.com/hamidreza2005/rusty-cleanup"
 edition = "2024"
+license = "MIT"
 
 [profile.dev]
 opt-level = 1

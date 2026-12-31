@@ -2,6 +2,7 @@
 name = "rusty-cleanup-core"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 blake3 = "1.8.9"

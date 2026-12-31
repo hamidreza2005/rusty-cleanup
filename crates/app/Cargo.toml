@@ -3,12 +3,15 @@ name = "rusty-cleanup"
 description = "See what fills your drives"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 repository.workspace = true
 
 # Built by packaging/linux/build-packages.sh.
 [package.metadata.deb]
 maintainer = "hamidreza2005 <hamidreza2005@users.noreply.github.com>"
 section = "utils"
+copyright = "2026 Hamidreza Hassani"
+license-file = ["../../LICENSE", "0"]
 priority = "optional"
 extended-description = """
 Shows what fills your drives: folders with a map, largest files,

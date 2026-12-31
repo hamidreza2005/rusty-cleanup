@@ -6,7 +6,7 @@
 
 **See what fills your drives, and delete what you don't need.**
 
-[![Release](https://img.shields.io/github/v/release/hamidreza2005/rusty-cleanup?label=release)](https://github.com/hamidreza2005/rusty-cleanup/releases) ![Windows and Linux](https://img.shields.io/badge/runs_on-Windows_%7C_Linux_(view_only)-2670d4) ![Written in Rust](https://img.shields.io/badge/written_in-Rust-b7410e)
+[![Release](https://img.shields.io/github/v/release/hamidreza2005/rusty-cleanup?label=release)](https://github.com/hamidreza2005/rusty-cleanup/releases) ![Windows and Linux](https://img.shields.io/badge/runs_on-Windows_%7C_Linux_(view_only)-2670d4) ![Written in Rust](https://img.shields.io/badge/written_in-Rust-b7410e) [![MIT license](https://img.shields.io/badge/license-MIT-3da639)](LICENSE)
 
 [Download](#download) · [Features](#features) · [Safety](#safety) · [Contributing](CONTRIBUTING.md)
 
@@ -105,3 +105,7 @@ Bug reports, ideas and pull requests are welcome. Good places to start:
 - **[Report a problem](https://github.com/hamidreza2005/rusty-cleanup/issues)** with your system, what you did and what happened.
 
 Built with [egui](https://github.com/emilk/egui), [rayon](https://github.com/rayon-rs/rayon), [trash](https://github.com/Byron/trash-rs) and [BLAKE3](https://github.com/BLAKE3-team/BLAKE3).
+
+## License
+
+[MIT](LICENSE). Use it, change it and share it, as long as the copyright notice stays with it.
