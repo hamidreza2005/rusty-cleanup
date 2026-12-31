@@ -10,7 +10,7 @@ Follows `2026-12-28-rusty-cleanup-design.md`. All rules there still hold, above 
 
 **Top requirement: nobody wipes a disk, or removes a big part of one, by accident.** See "Safety against large accidents". It applies to Windows too, and it wins over convenience.
 
-**Progress:** L0 and L1a are built and pass on Linux. The Windows code type-checks (`x86_64-pc-windows-gnu`), but **its tests have not been run on Windows**. L1b and later are not started. The check results below describe the code before this work.
+**Progress:** L0 and L1 are built and pass on Linux (`docker compose run --rm dev`, and `safety` for the cases with several disks). **Linux builds can move things to the Trash. Deleting permanently stays switched off** (`permanent_blocked` in `platform/linux.rs`), and the app can't show or empty the Trash yet (L3). The Windows code type-checks (`x86_64-pc-windows-gnu`), but **its tests have not been run on Windows**. L2 and later are not started. The check results below describe the code before this work.
 
 ### What was checked (2026-12-29, Rust 1.101 in a Debian trixie container)
 
@@ -119,7 +119,7 @@ The size limits under "Safety against large accidents" were added afterwards. Th
 | `platform/windows.rs` | Matching functions, the user's main folders, and the new word constants |
 | `rules.toml` | Linux rules; no bulk marking for Old downloads |
 | `scan.rs`, `tree.rs` | Don't enter mount points; new `MOUNT` flag |
-| `delete.rs` | Size limits; measure again before deleting; stop at mount points; ask `platform` before using Trash; Linux error messages |
+| `delete.rs` | Size limits; measure again before deleting; stop at mount points; move to Trash through `platform` |
 | `views/delete_dialog.rs` | Big-delete details and the typed confirmation |
 | `rules.rs` | New app-data folder names to skip |
 | `drives.rs` | Correct "used" space; hide system mounts |
@@ -129,26 +129,26 @@ The size limits under "Safety against large accidents" were added afterwards. Th
 
 ### Mount points (fixes A and B)
 
-`platform::mount_points()` reads `/proc/self/mountinfo` (and decodes escapes such as `\040`). On Windows it returns nothing.
+`platform::mount_points()` reads `/proc/self/mountinfo` (and decodes escapes such as `\040`). `platform::mount_of(path)` asks which mount a path is on (`statx`, `STATX_MNT_ID`, Linux 5.8 or newer). On Windows the first returns nothing and the second is always the same.
 
-Use the mount table, **not** device numbers. A bind mount from the same disk has the same device number, and would slip through.
+Use mounts, **not** device numbers. A bind mount from the same disk has the same device number, and would slip through.
 
-Three layers:
+Four layers:
 
-1. **Guard.** `protected_paths` adds every mount point as `Guard::Item`. That already means "not this item, and nothing that contains it", while things inside stay deletable. This covers both delete modes, at mark time and again right before acting.
-2. **Delete walk.** `remove()` checks each folder against the mount table and stops there, reporting it. This protects against a mount that appears after the check.
-3. **Scanner.** A mount point other than the scan root becomes a zero-size row with the `MOUNT` flag, the same way links are shown. Compare real (canonical) paths, because the scan root may be reached through a symlink.
+1. **Guard.** `delete::check` adds every mount point as `Guard::Item`: not this item, and nothing that contains it, while things inside stay deletable. This covers both delete modes, at mark time and again right before acting.
+2. **Same disk as the scan.** An item must be on the same mount as the scanned folder.
+3. **Delete walk.** `remove()` checks every item against the mount it started on and stops there, reporting it. This protects against a mount that appears after the check.
+4. **Scanner.** A folder on another mount becomes a zero-size row with the `MOUNT` flag, the same way links are shown.
 
 ### Trash without copying (fixes C)
 
-Before calling `trash::delete`, `platform::trash_check(path)` works out which Trash folder the crate will use:
+The `trash` crate is not used to move things on Linux. It falls back to copy + delete after **any** "permission denied", which is too easy to guess wrong. `platform/linux.rs` has its own small writer that only ever calls `rename`, so nothing can be copied or removed:
 
-- Same mount as the home Trash: use the home Trash.
-- Otherwise: `.Trash/$uid` or `.Trash-$uid` at the top of that mount, which must exist and be writable, or be possible to create.
+- Same mount and device as the home Trash: use the home Trash.
+- Otherwise: `.Trash/$uid` (only if `.Trash` is a real folder with the sticky bit) or `.Trash-$uid` at the top of that mount.
+- The Trash folder, `files` and `info` must be real folders of the user's, on the same mount and device as the item. If not: *"This drive has no usable Trash, so it was left alone."*
 
-Then require the item and that folder to have the same device number (this also catches btrfs subvolumes). If anything fails, refuse: *"This drive has no usable Trash, so it was left alone. You can delete it permanently instead."*
-
-This copies the crate's own logic, so a test must pin it, and the `trash` version should be pinned in `Cargo.toml`. If that turns out fragile, the fallback plan is our own rename-only Trash writer.
+The tests read the result back with the `trash` crate (a development dependency on Linux) and restore it.
 
 ### Trash size and Empty Trash
 

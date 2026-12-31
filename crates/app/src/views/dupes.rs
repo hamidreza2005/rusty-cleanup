@@ -1,8 +1,8 @@
 use super::largest::min_size_box;
-use super::{bar, item_menu, mark_box, rule, size, suggestions::WIDTH, warn};
+use super::{bar, item_menu, mark_box, rule, on_screen, size, suggestions::WIDTH, warn};
 use crate::app::{Action, DupeJob, Scanned};
 use crate::theme::{bold, primary};
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Ui};
 use rusty_cleanup_core::dupes::DupeGroup;
 use rusty_cleanup_core::marks::Marks;
 use rusty_cleanup_core::{NodeId, format};
@@ -120,7 +120,7 @@ fn group(ui: &mut Ui, data: &Scanned, marks: &Marks, files: &[NodeId], g: &DupeG
         ui.horizontal(|ui| {
             mark_box(ui, data, marks, f, actions);
             ui.weak(super::date(data.tree.node(f).modified));
-            let path = RichText::new(data.tree.path(f).display().to_string());
+            let path = on_screen(ui, data.tree.path(f).display().to_string());
             let r = ui.add(egui::Label::new(path).truncate().sense(egui::Sense::click()));
             if r.double_clicked() {
                 actions.push(Action::ShowInTree(f));

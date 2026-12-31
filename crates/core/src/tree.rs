@@ -17,6 +17,9 @@ pub mod flags {
     /// The real name is not valid Unicode, so the stored one can't be used
     /// to reach the file.
     pub const LOSSY: u16 = 32;
+    /// Another drive or shared folder connected here. Never entered, always
+    /// zero-sized.
+    pub const MOUNT: u16 = 64;
 }
 
 #[derive(Clone, Debug)]
@@ -49,7 +52,10 @@ impl Node {
         self.has(flags::LINK)
     }
     pub fn is_file(&self) -> bool {
-        !self.has(flags::DIR | flags::LINK)
+        !self.has(flags::DIR | flags::LINK | flags::MOUNT)
+    }
+    pub fn is_mount(&self) -> bool {
+        self.has(flags::MOUNT)
     }
     pub fn is_unreadable(&self) -> bool {
         self.has(flags::UNREADABLE)

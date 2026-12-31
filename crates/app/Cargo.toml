@@ -16,7 +16,7 @@ priority = "optional"
 extended-description = """
 Shows what fills your drives: folders with a map, largest files,
 suggestions, growth since the last scan, and duplicates.
-On Linux it can only look for now. Deleting is switched off."""
+On Linux, files can only be moved to the Trash for now."""
 # "$auto" finds what the program links to. The rest it loads while running, so
 # nothing would notice them missing until the window failed to open.
 depends = "$auto, libegl1, libfontconfig1, libgl1, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0"
@@ -35,6 +35,7 @@ opener = { version = "0.9.0", features = ["reveal"] }
 rfd = "0.18.0"
 rusty-cleanup-core = { path = "../core" }
 serde = { version = "1.0.230", features = ["derive"] }
+unicode-bidi = "0.3.18"
 
 [dev-dependencies]
 egui_kittest = { version = "0.38", features = ["eframe", "wgpu", "snapshot"] }

@@ -38,8 +38,9 @@ pub enum ScanError {
     Unreadable { path: PathBuf, source: std::io::Error },
 }
 
-/// Walks everything under `root`. Links are listed but never followed, and
-/// folders that can't be opened are flagged rather than skipped silently.
+/// Walks everything under `root`. Links and other drives connected inside it
+/// are listed but never entered, and folders that can't be opened are flagged
+/// rather than skipped silently.
 pub fn scan(root: &Path, progress: &Progress) -> Result<Tree, ScanError> {
     // One spelling per place: on Windows this also turns `C:/x` into `C:\x`,
     // which the calls for long paths insist on.
@@ -52,7 +53,8 @@ pub fn scan(root: &Path, progress: &Progress) -> Result<Tree, ScanError> {
 pub fn scan_entry(root: &Path, progress: &Progress) -> Result<Entry, ScanError> {
     // Fail loudly if the starting folder itself can't be read.
     fs::read_dir(root).map_err(|source| ScanError::Unreadable { path: root.to_path_buf(), source })?;
-    let walker = Walker { progress, cluster: platform::cluster_size(root) };
+    let mount = fs::canonicalize(root).and_then(|real| platform::mount_of(&real)).ok();
+    let walker = Walker { progress, cluster: platform::cluster_size(root), mount };
     let name = root.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
     let md = fs::metadata(root).ok();
     let entry = pool().install(|| walker.dir(root, &name, md.as_ref()));
@@ -102,6 +104,8 @@ fn pool() -> &'static rayon::ThreadPool {
 struct Walker<'a> {
     progress: &'a Progress,
     cluster: u64,
+    /// The mount the scan started on.
+    mount: Option<u64>,
 }
 
 impl Walker<'_> {
@@ -163,20 +167,25 @@ impl Walker<'_> {
         // On Windows both of these come with the listing, without touching the file.
         let kind = item.file_type().ok();
         let md = item.metadata().ok();
-        if kind.is_some_and(|k| k.is_dir()) {
+        let is_dir = kind.is_some_and(|k| k.is_dir());
+        let elsewhere = || self.mount.is_some_and(|here| platform::mount_of(&item.path()).is_ok_and(|m| m != here));
+        let is_mount = is_dir && elsewhere();
+        if is_dir && !is_mount {
             return Found::Dir((name, lossy), md);
         }
         let is_link = kind.is_some_and(|k| k.is_symlink());
         let mut e = Entry { name: name.into(), flags: lossy, ..Default::default() };
         if is_link {
             e.flags |= flags::LINK;
+        } else if is_mount {
+            e.flags |= flags::MOUNT;
         } else {
             e.files = 1;
         }
         if let Some(md) = &md {
             e.modified = unix_secs(md.modified());
             e.created = unix_secs(md.created());
-            if !is_link {
+            if !is_link && !is_mount {
                 e.logical = md.len();
                 e.alloc = platform::allocated_size(|| item.path(), md, self.cluster);
                 if platform::is_cloud_placeholder(md) {

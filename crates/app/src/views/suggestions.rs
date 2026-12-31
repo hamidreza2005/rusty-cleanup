@@ -1,4 +1,4 @@
-use super::{arrow, icon, item_menu, items, mark_box, rule, size, verdict};
+use super::{arrow, icon, item_menu, items, mark_box, rule, on_screen, size, verdict};
 use crate::app::{Action, Scanned};
 use crate::theme::bold;
 use eframe::egui::{self, Align, Label, Layout, RichText, Ui, vec2};
@@ -95,7 +95,7 @@ fn finding(ui: &mut Ui, data: &Scanned, marks: &Marks, f: &Finding, actions: &mu
                 ui.add_space(100.0);
                 ui.label(size(data.tree.node(n).alloc));
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let path = RichText::new(data.tree.path(n).display().to_string()).weak();
+                    let path = on_screen(ui, RichText::new(data.tree.path(n).display().to_string()).weak());
                     let r = ui.add(Label::new(path).truncate().sense(egui::Sense::click()));
                     if r.double_clicked() {
                         actions.push(Action::ShowInTree(n));

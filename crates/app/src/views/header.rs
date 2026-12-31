@@ -1,9 +1,9 @@
 //! What a page starts with: its name, what was scanned, and a running scan.
 
-use super::{bar, empty_page, size, warn};
+use super::{apart, bar, empty_page, on_screen, size, warn};
 use crate::app::{Action, ScanJob, Scanned};
-use crate::theme::{bold, primary, quiet};
-use eframe::egui::{self, RichText, Ui, vec2};
+use crate::theme::{bold, primary_with, quiet};
+use eframe::egui::{self, Color32, RichText, Ui, vec2};
 use rusty_cleanup_core::drives::Drive;
 use rusty_cleanup_core::format;
 use std::sync::atomic::Ordering::Relaxed;
@@ -13,7 +13,8 @@ pub fn start(ui: &mut Ui, drives: &[Drive], actions: &mut Vec<Action>) {
     empty_page(ui, "See what fills your drives", "Scanning only reads folder listings. It changes nothing.", |ui| {
         for d in drives {
             let name = format!("Scan {}", d.mount.display());
-            if ui.add(primary(&name).min_size(vec2(200.0, 36.0))).clicked() {
+            let name = on_screen(ui, bold(name).color(Color32::WHITE));
+            if ui.add(primary_with(name).min_size(vec2(200.0, 36.0))).clicked() {
                 actions.push(Action::Scan(d.mount.clone()));
             }
         }
@@ -36,7 +37,8 @@ pub fn first_scan(ui: &mut Ui, job: &ScanJob, actions: &mut Vec<Action>) {
         }
         ui.allocate_ui(vec2(480.0, 18.0), |ui| {
             let path = job.progress.current().display().to_string();
-            ui.add(egui::Label::new(RichText::new(path).weak().small()).truncate());
+            let path = on_screen(ui, RichText::new(path).weak().small());
+            ui.add(egui::Label::new(path).truncate());
         });
         ui.add_space(8.0);
         if ui.button("Stop").clicked() {
@@ -50,7 +52,10 @@ pub fn next_scan(ui: &mut Ui, job: &ScanJob, actions: &mut Vec<Action>) {
     let (files, bytes) = counts(job);
     ui.horizontal(|ui| {
         ui.spinner();
-        ui.label(format!("Scanning {}: {}, {} files", job.root.display(), size(bytes), format::count(files)));
+        let root = apart(job.root.display());
+        let text = format!("Scanning {root}: {}, {} files", size(bytes), format::count(files));
+        let text = on_screen(ui, text);
+        ui.label(text);
         if ui.button("Stop").clicked() {
             actions.push(Action::StopScan);
         }
@@ -68,13 +73,14 @@ fn counts(job: &ScanJob) -> (u64, u64) {
 pub fn summary(ui: &mut Ui, d: &Scanned) {
     let root = d.tree.node(rusty_cleanup_core::Tree::ROOT);
     ui.horizontal(|ui| {
-        ui.weak(format!(
+        let text = format!(
             "{}   {} in {} files",
-            d.tree.root_path().display(),
+            apart(d.tree.root_path().display()),
             size(root.alloc),
             format::count(root.files.into()),
-        ))
-        .on_hover_text(format!("Scanned in {:.1} s", d.took.as_secs_f32()));
+        );
+        let text = on_screen(ui, RichText::new(text).weak());
+        ui.label(text).on_hover_text(format!("Scanned in {:.1} s", d.took.as_secs_f32()));
         if let Some(drive) = &d.drive {
             let missing = drive.used() as i64 - root.alloc as i64;
             if missing > 0 {
@@ -101,6 +107,7 @@ pub fn summary(ui: &mut Ui, d: &Scanned) {
                 1 => "1 folder".to_string(),
                 n => format!("{} folders", format::count(n as u64)),
             };
+            let text = on_screen(ui, text);
             warn(ui, format!("{count} couldn't be read")).on_hover_text(text);
         }
     });

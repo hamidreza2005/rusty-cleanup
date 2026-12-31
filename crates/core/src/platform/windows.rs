@@ -121,6 +121,12 @@ pub fn rule_vars() -> Vec<(&'static str, PathBuf)> {
     vars
 }
 
+pub const BIN_NAME: &str = "Recycle Bin";
+
+pub fn permanent_blocked() -> Option<&'static str> {
+    None
+}
+
 pub fn deleting_blocked() -> Option<&'static str> {
     None
 }
@@ -232,6 +238,38 @@ pub fn protected_paths(path: &Path) -> Vec<Protected> {
         add(folder, Guard::Item, MAIN_FOLDER);
     }
     list
+}
+
+/// A drive mounted in a folder looks like a link here, and links are never
+/// entered. So there is nothing more to guard.
+pub fn mount_points() -> std::io::Result<Vec<PathBuf>> {
+    Ok(Vec::new())
+}
+
+pub fn mount_of(_path: &Path) -> std::io::Result<u64> {
+    Ok(0)
+}
+
+pub(crate) fn move_to_trash(path: &Path) -> Result<(), String> {
+    trash::delete(path).map_err(|e| trash_reason(&e))
+}
+
+fn trash_reason(e: &trash::Error) -> String {
+    let trash::Error::Os { description, .. } = e else { return e.to_string() };
+    let has = |s: &str| description.contains(s);
+    if has("too large for the Recycle Bin") {
+        "Too large for the Recycle Bin, so it was left alone. You can delete it permanently instead.".into()
+    } else if has("too deep for the Recycle Bin") || has("path is too long") {
+        "Its path is too long for the Recycle Bin, so it was left alone. You can delete it permanently instead.".into()
+    } else if has("Recycle Bin is not available") || has("Recycle Bin could not be found") {
+        "This drive has no Recycle Bin, so it was left alone. You can delete it permanently instead.".into()
+    } else if has("in use by another process") {
+        "In use by another program.".into()
+    } else if has("access denied") || has("requires elevation") {
+        "Access denied. It may be in use, or need administrator rights.".into()
+    } else {
+        description.trim_start_matches("windows error: ").into()
+    }
 }
 
 pub fn is_elevated() -> bool {

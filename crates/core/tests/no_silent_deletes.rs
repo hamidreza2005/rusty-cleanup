@@ -45,9 +45,12 @@ fn only_approved_code_can_change_files() {
     const DIALOG: &str = "app/src/views/delete_dialog.rs";
     let allowed: &[(&str, &[(&str, usize)])] = &[
         // The snapshot one removes the app's own oldest saved scans.
-        ("remove_file", &[(DELETE, 1), (WINDOWS, 1), (LINUX, 1), (SNAPSHOT, 1)]),
+        // The second one on Linux drops the note of a move to Trash that failed.
+        ("remove_file", &[(DELETE, 1), (WINDOWS, 1), (LINUX, 2), (SNAPSHOT, 1)]),
         ("remove_dir", &[(DELETE, 1), (WINDOWS, 1)]),
-        ("trash::delete", &[(DELETE, 1)]),
+        ("trash::delete", &[(WINDOWS, 1)]),
+        // Moving to Trash: defined per system, called from one place.
+        ("move_to_trash(", &[(DELETE, 1), (WINDOWS, 1), (LINUX, 1)]),
         ("trash::os_limited", &[]),
         ("SHEmptyRecycleBinW(", &[(WINDOWS, 1)]),
         ("DeleteFile", &[]),
@@ -56,10 +59,12 @@ fn only_approved_code_can_change_files() {
         ("IFileOperation", &[]),
         ("fs::write", &[]),
         ("File::create", &[(SNAPSHOT, 1)]),
-        ("fs::rename", &[(SNAPSHOT, 1)]),
+        // On Linux, this is the move to Trash.
+        ("fs::rename", &[(LINUX, 1), (SNAPSHOT, 1)]),
         ("fs::copy", &[]),
-        // The deletion log, which is only ever added to.
-        ("OpenOptions", &[(HISTORY, 2)]),
+        // The deletion log, which is only ever added to, and Trash notes, which
+        // are only ever new.
+        ("OpenOptions", &[(HISTORY, 2), (LINUX, 2)]),
         ("File::options", &[]),
         (".truncate(true", &[]),
         ("set_len", &[]),

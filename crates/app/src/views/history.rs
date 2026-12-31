@@ -1,12 +1,13 @@
 //! Everything this app has deleted, from the log in `core::history`.
 
-use super::{HEAD, ROW, empty_page, heading, number, size, utc_offset};
+use super::{HEAD, ROW, empty_page, heading, number, on_screen, size, utc_offset};
 use crate::app::Action;
 use crate::theme::palette;
 use eframe::egui::{self, Ui};
 use egui_extras::{Column, TableBuilder};
 use rusty_cleanup_core::format;
 use rusty_cleanup_core::history::{Entry, How, Status};
+use rusty_cleanup_core::platform::BIN_NAME;
 use std::path::PathBuf;
 
 pub fn show(ui: &mut Ui, entries: &[Entry], actions: &mut Vec<Action>) {
@@ -37,17 +38,18 @@ pub fn show(ui: &mut Ui, entries: &[Entry], actions: &mut Vec<Action>) {
                 });
                 row.col(|ui| {
                     let what = match e.how {
-                        How::EmptiedBin => format!("Recycle Bin of {}", e.path),
+                        How::EmptiedBin => format!("{BIN_NAME} of {}", e.path),
                         _ => e.path.clone(),
                     };
+                    let what = on_screen(ui, what);
                     ui.add(egui::Label::new(what).truncate().selectable(false));
                 });
                 number(&mut row, size(e.size));
                 row.col(|ui| {
                     ui.weak(match e.how {
-                        How::RecycleBin => "To Recycle Bin",
-                        How::Permanent => "Permanently",
-                        How::EmptiedBin => "Bin emptied",
+                        How::RecycleBin => format!("To {BIN_NAME}"),
+                        How::Permanent => "Permanently".into(),
+                        How::EmptiedBin => "Bin emptied".into(),
                     });
                 });
                 row.col(|ui| result(ui, e));

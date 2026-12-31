@@ -1,4 +1,4 @@
-use super::{item_menu, size};
+use super::{apart, item_menu, on_screen, size};
 use crate::app::{Action, Scanned};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use rusty_cleanup_core::marks::Marks;
@@ -66,10 +66,13 @@ impl TreemapView {
                 let ink = if luminance(fill) > 0.36 { Color32::from_gray(0x19) } else { Color32::from_gray(0xf4) };
                 let mut text = tree.name(tile.node).to_string();
                 if rect.width() > 150.0 {
-                    text += &format!("  {}", size(tree.node(tile.node).alloc));
+                    text = format!("{}  {}", apart(text), size(tree.node(tile.node).alloc));
                 }
                 let at = pos2(clip.min.x, rect.min.y + HEADER / 2.0);
-                painter.with_clip_rect(clip).text(at, Align2::LEFT_CENTER, text, FontId::proportional(11.0), ink);
+                let text = on_screen(ui, egui::RichText::new(text).font(FontId::proportional(11.0)).color(ink));
+                let galley = text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, FontId::proportional(11.0));
+                let corner = Align2::LEFT_CENTER.anchor_size(at, galley.size()).min;
+                painter.with_clip_rect(clip).galley(corner, galley, ink);
             }
             if tile.kind != TileKind::Rest && marks.contains(tile.node) {
                 painter.rect(rect, 3.0, Color32::from_black_alpha(90), Stroke::new(2.0, crate::theme::palette(ui).danger), StrokeKind::Inside);
@@ -89,9 +92,11 @@ impl TreemapView {
             response.clone().on_hover_ui_at_pointer(|ui| {
                 if tile.kind == TileKind::Rest {
                     ui.strong("Items too small to draw");
-                    ui.label(format!("in {path}"));
+                    let text = on_screen(ui, format!("in {path}"));
+                    ui.label(text);
                 } else {
                     ui.strong(size(node.alloc));
+                    let path = on_screen(ui, path);
                     ui.label(path);
                     if node.is_dir() {
                         ui.weak("Double-click to zoom in");
@@ -122,12 +127,14 @@ impl TreemapView {
             trail.reverse();
             for id in trail {
                 let name = if id == Tree::ROOT { tree.root_path().display().to_string() } else { tree.name(id).into() };
+                let name = on_screen(ui, name);
                 if ui.link(name).on_hover_text("Zoom out to here").clicked() {
                     actions.push(Action::Zoom(id));
                 }
                 ui.weak("›");
             }
             let name = if self.root == Tree::ROOT { tree.root_path().display().to_string() } else { tree.name(self.root).into() };
+            let name = on_screen(ui, name);
             ui.label(name);
         });
     }

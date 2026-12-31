@@ -49,6 +49,9 @@ pub struct BinInfo {
 /// Why the main folders can't be deleted.
 const MAIN_FOLDER: &str = "This is one of your main folders. Delete things inside it instead.";
 
+/// Why something with a drive or shared folder on it can't be deleted.
+pub(crate) const MOUNTED: &str = "A drive or shared folder is connected here or inside it.";
+
 /// Rounds a file size up to whole clusters.
 #[cfg(any(windows, test))]
 pub(crate) fn round_up(size: u64, cluster: u64) -> u64 {

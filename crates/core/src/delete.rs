@@ -97,7 +97,8 @@ fn run_within(
         let how = How::from(approval.mode);
         let announced = log.add(&Entry::started(how, &item.path, item.size));
         let freed_before = progress.freed.load(Relaxed);
-        let mut outcome = match cleared {
+        // Looked at again: a drive may have been connected since the check.
+        let mut outcome = match cleared.and_then(|()| in_scan(&approval.scanned, &item.path)) {
             Ok(()) => delete(&item.path, approval.mode, item.size.saturating_add(limits.growth), progress),
             Err(why) => Outcome::refused(&item.path, why),
         };
@@ -131,6 +132,11 @@ pub struct BinOutcome {
 fn clear(approval: &Approval, limits: &Limits, used: Option<u64>, progress: &DeleteProgress) -> Vec<Result<(), String>> {
     let none = |why: &str| vec![Err(why.to_string()); approval.items.len()];
     if let Some(why) = platform::deleting_blocked() {
+        return none(why);
+    }
+    if approval.mode == Mode::Permanent
+        && let Some(why) = platform::permanent_blocked()
+    {
         return none(why);
     }
     let Some(used) = used else {
@@ -188,12 +194,20 @@ fn in_scan(scanned: &Path, path: &Path) -> Result<(), String> {
             return Err("A folder on the way to it has changed since the scan, so it was left alone.".into());
         }
     }
+    // Scans stay on one drive, so anything on another one was not reviewed.
+    let same_drive = fs::canonicalize(scanned)
+        .and_then(|folder| platform::mount_of(&folder))
+        .and_then(|drive| Ok(platform::mount_of(path)? == drive))
+        .map_err(|e| reason(&e))?;
+    if !same_drive {
+        return Err("It is not on the same drive as what you scanned, so it was left alone.".into());
+    }
     Ok(())
 }
 
 /// Whether the bin may be emptied.
 fn clear_bin(approval: &BinApproval, limits: &Limits, bin: Option<BinInfo>, used: Option<u64>) -> Result<(), String> {
-    if let Some(why) = platform::deleting_blocked() {
+    if let Some(why) = platform::deleting_blocked().or_else(platform::permanent_blocked) {
         return Err(why.into());
     }
     let (Some(bin), Some(used)) = (bin, used) else {
@@ -235,6 +249,9 @@ pub fn check(path: &Path) -> Result<PathBuf, String> {
     const OWN: &str = "Rusty Cleanup is using this.";
     list.extend(std::env::current_exe().ok().map(|p| Protected::new(p, Guard::Tree, OWN)));
     list.extend(platform::app_data_dir().map(|p| Protected::new(p, Guard::Tree, OWN)));
+    let mounts = platform::mount_points()
+        .map_err(|_| "The list of connected drives can't be read, so nothing is deleted.".to_string())?;
+    list.extend(mounts.into_iter().map(|p| Protected::new(p, Guard::Item, platform::MOUNTED)));
     match refusal(&resolved, &list) {
         Some(why) => Err(why.to_string()),
         None => Ok(resolved),
@@ -353,18 +370,22 @@ fn delete(path: &Path, mode: Mode, most: u64, progress: &DeleteProgress) -> Outc
     };
     match mode {
         Mode::RecycleBin => {
-            if let Err(e) = trash::delete(&resolved) {
-                outcome.fail(path, trash_reason(&e));
+            if let Err(why) = platform::move_to_trash(&resolved) {
+                outcome.fail(path, why);
             }
         }
-        Mode::Permanent => {
-            let mut walk = Walk {
-                cluster: platform::cluster_size(&resolved),
-                stop_at: progress.freed.load(Relaxed).saturating_add(most),
-                stopped: false,
-            };
-            remove(&resolved, &mut walk, progress, &mut outcome);
-        }
+        Mode::Permanent => match resolved.parent().map(platform::mount_of) {
+            Some(Ok(mount)) => {
+                let mut walk = Walk {
+                    cluster: platform::cluster_size(&resolved),
+                    mount,
+                    stop_at: progress.freed.load(Relaxed).saturating_add(most),
+                    stopped: false,
+                };
+                remove(&resolved, &mut walk, progress, &mut outcome);
+            }
+            _ => outcome.fail(path, "The drive it is on can't be checked, so it was left alone.".into()),
+        },
     }
     outcome.gone = matches!(fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound);
     outcome
@@ -373,6 +394,8 @@ fn delete(path: &Path, mode: Mode, most: u64, progress: &DeleteProgress) -> Outc
 /// One permanent deletion under way.
 struct Walk {
     cluster: u64,
+    /// The mount it is on. Nothing on any other is touched.
+    mount: u64,
     /// Freeing more than this means far more is there than was confirmed.
     stop_at: u64,
     stopped: bool,
@@ -392,6 +415,18 @@ fn remove(path: &Path, walk: &mut Walk, progress: &DeleteProgress, outcome: &mut
             return false;
         }
     };
+    // Looked up fresh too: a drive connected after the checks stays whole.
+    match platform::mount_of(path) {
+        Ok(mount) if mount == walk.mount => {}
+        Ok(_) => {
+            outcome.fail(path, platform::MOUNTED.into());
+            return false;
+        }
+        Err(e) => {
+            outcome.fail(path, reason(&e));
+            return false;
+        }
+    }
     let result = if md.is_symlink() {
         platform::remove_link(path, &md)
     } else if md.is_dir() {
@@ -469,24 +504,6 @@ fn reason(e: &io::Error) -> String {
         (_, io::ErrorKind::NotFound) => "It no longer exists.".into(),
         (_, io::ErrorKind::DirectoryNotEmpty) => "Something was added to it while it was being deleted.".into(),
         _ => e.to_string(),
-    }
-}
-
-fn trash_reason(e: &trash::Error) -> String {
-    let trash::Error::Os { description, .. } = e else { return e.to_string() };
-    let has = |s: &str| description.contains(s);
-    if has("too large for the Recycle Bin") {
-        "Too large for the Recycle Bin, so it was left alone. You can delete it permanently instead.".into()
-    } else if has("too deep for the Recycle Bin") || has("path is too long") {
-        "Its path is too long for the Recycle Bin, so it was left alone. You can delete it permanently instead.".into()
-    } else if has("Recycle Bin is not available") || has("Recycle Bin could not be found") {
-        "This drive has no Recycle Bin, so it was left alone. You can delete it permanently instead.".into()
-    } else if has("in use by another process") {
-        "In use by another program.".into()
-    } else if has("access denied") || has("requires elevation") {
-        "Access denied. It may be in use, or need administrator rights.".into()
-    } else {
-        description.trim_start_matches("windows error: ").into()
     }
 }
 
@@ -879,5 +896,190 @@ mod tests {
         assert_eq!(ours.len(), 1);
         trash::os_limited::restore_all(ours).unwrap();
         assert_eq!(fs::read(victim.join("f")).unwrap(), b"precious");
+    }
+
+    /// Cases that need real mounts. They only run on the made-up disks of
+    /// `docker compose run --rm safety`, which sets those up.
+    #[cfg(target_os = "linux")]
+    mod disks {
+        use super::*;
+        use std::os::unix::fs::{MetadataExt, symlink};
+
+        /// A folder of ours with a file in it.
+        fn folder(path: &str) -> PathBuf {
+            create_dir_all(path).unwrap();
+            write(Path::new(path).join("f"), b"precious").unwrap();
+            path.into()
+        }
+
+        fn intact(folder: impl AsRef<Path>) -> bool {
+            fs::read(folder.as_ref().join("f")).is_ok_and(|b| b == b"precious")
+        }
+
+        /// What `run` said about deleting `item` from a scan of `scanned`.
+        fn refusals(scanned: &Path, item: &Path, mode: Mode) -> Vec<String> {
+            let listed = vec![Listed { path: item.to_path_buf(), size: 1 << 20 }];
+            let approval = Approval::given_by_user(scanned.to_path_buf(), listed, mode, String::new());
+            let dir = tempfile::tempdir().unwrap();
+            let mut said = Vec::new();
+            run(approval, &Log::new(Some(dir.path())), &DeleteProgress::default(), |o| {
+                said.extend(o.failures.into_iter().map(|f| f.reason));
+            });
+            said
+        }
+
+        /// A disk inside a folder, and a folder of the same disk mounted a
+        /// second time inside one.
+        const HOLDERS: [(&str, &str); 2] = [("/fake/victim", "nas"), ("/fake2/pool/victim", "bound")];
+
+        #[test]
+        #[ignore = "needs the made-up disks"]
+        fn disks_a_folder_with_a_disk_inside_is_refused() {
+            let dev = |p: &str| fs::metadata(p).unwrap().dev();
+            assert_eq!(dev("/fake2/pool/victim"), dev("/fake2/pool/victim/bound"), "not the same disk");
+            for (victim, inside) in HOLDERS {
+                let mounted = folder(&format!("{victim}/{inside}/kept"));
+                let own = folder(&format!("{victim}/own"));
+                let scanned = Path::new(victim).parent().unwrap();
+                for mode in [Mode::Permanent, Mode::RecycleBin] {
+                    for item in [Path::new(victim), &Path::new(victim).join(inside)] {
+                        let said = refusals(scanned, item, mode);
+                        assert!(said[0].contains("connected"), "{item:?} {mode:?}: {said:?}");
+                        assert!(intact(&mounted) && intact(&own), "{item:?} {mode:?}");
+                    }
+                }
+            }
+        }
+
+        /// Without the check before it, as if the disk was connected later.
+        #[test]
+        #[ignore = "needs the made-up disks"]
+        fn disks_the_delete_walk_stops_at_a_disk() {
+            for (victim, inside) in HOLDERS {
+                let mounted = folder(&format!("{victim}/{inside}/walk"));
+                let own = folder(&format!("{victim}/walk"));
+                let victim = Path::new(victim);
+                let mount = platform::mount_of(victim).unwrap();
+                let mut walk = Walk { cluster: 4096, mount, stop_at: u64::MAX, stopped: false };
+                let mut outcome = Outcome::new(victim);
+                assert!(!remove(victim, &mut walk, &DeleteProgress::default(), &mut outcome));
+                assert!(intact(&mounted), "{mounted:?} was destroyed");
+                assert!(!own.exists(), "the rest should still go");
+                assert_eq!(outcome.failure_count, 1, "{outcome:?}");
+                assert!(outcome.failures[0].reason.contains("connected"), "{outcome:?}");
+            }
+        }
+
+        #[test]
+        #[ignore = "needs the made-up disks"]
+        fn disks_nothing_on_another_disk_than_the_scanned_one_can_go() {
+            let other = folder("/fake/victim/nas/other");
+            for mode in [Mode::Permanent, Mode::RecycleBin] {
+                let said = refusals(Path::new("/fake"), &other, mode);
+                assert!(said[0].contains("same drive"), "{said:?}");
+                assert!(intact(&other));
+            }
+            // Scanning that disk itself is fine.
+            assert!(refusals(Path::new("/fake/victim/nas"), &other, Mode::Permanent).is_empty());
+            assert!(!other.exists());
+        }
+
+        #[test]
+        #[ignore = "needs the made-up disks"]
+        fn disks_a_scan_does_not_go_into_other_disks() {
+            for (victim, inside) in HOLDERS {
+                folder(&format!("{victim}/{inside}/scanned"));
+                let victim = Path::new(victim);
+                let tree = scan::scan(victim, &Default::default()).unwrap();
+                let mount = tree.node(tree.find(&victim.join(inside)).unwrap());
+                assert!(mount.is_mount() && !mount.is_dir() && !mount.is_file());
+                assert_eq!((mount.alloc, mount.files), (0, 0));
+                assert!(tree.find(&victim.join(inside).join("scanned")).is_none());
+
+                // A scan of the disk itself sees it all, also through a link.
+                let link = tempfile::tempdir().unwrap().keep().join("link");
+                symlink(victim.join(inside), &link).unwrap();
+                for root in [victim.join(inside), link] {
+                    let tree = scan::scan(&root, &Default::default()).unwrap();
+                    assert!(tree.find(&root.join("scanned/f")).is_some(), "{root:?}");
+                }
+            }
+        }
+
+        /// The disk's top folder belongs to root. The `trash` crate copies to
+        /// the home disk here and deletes the originals.
+        #[test]
+        #[ignore = "needs the made-up disks"]
+        fn disks_without_a_usable_trash_nothing_is_copied_or_removed() {
+            let victim = folder("/fake/data/mine/folder");
+            let said = refusals(Path::new("/fake/data/mine"), &victim, Mode::RecycleBin);
+            assert!(said[0].contains("no usable Trash"), "{said:?}");
+            assert!(intact(&victim));
+            let home = platform::home_dir().unwrap().join(".local/share/Trash/files/folder");
+            assert!(!home.exists(), "it was copied to the home disk");
+        }
+
+        #[test]
+        #[ignore = "needs the made-up disks"]
+        fn disks_a_trash_that_leads_elsewhere_is_not_used() {
+            let uid = fs::metadata("/fake/home").unwrap().uid();
+            let trash = PathBuf::from(format!("/fake/linked/.Trash-{uid}"));
+            let victim = folder("/fake/linked/folder");
+            let elsewhere = folder("/fake/elsewhere");
+            // The whole Trash, then only the folder the files go into.
+            for link in [trash.clone(), trash.join("files")] {
+                create_dir_all(link.parent().unwrap()).unwrap();
+                symlink(&elsewhere, &link).unwrap();
+                let said = refusals(Path::new("/fake/linked"), &victim, Mode::RecycleBin);
+                assert!(said[0].contains("no usable Trash"), "{link:?}: {said:?}");
+                assert!(intact(&victim) && intact(&elsewhere));
+                assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 1);
+                fs::remove_file(link).unwrap();
+            }
+        }
+
+        /// Read back with the `trash` crate, which is what follows the same
+        /// standard as the Files app.
+        #[test]
+        #[ignore = "needs the made-up disks"]
+        fn disks_what_goes_to_the_trash_stays_on_its_disk_and_can_be_restored() {
+            let uid = fs::metadata("/fake/home").unwrap().uid();
+            let home_trash = platform::home_dir().unwrap().join(".local/share/Trash");
+            let cases = [
+                ("/fake/restore", home_trash),
+                ("/fake/usb/restore", format!("/fake/usb/.Trash-{uid}").into()),
+                ("/fake/shared/restore", format!("/fake/shared/.Trash/{uid}").into()),
+            ];
+            for (scanned, trash) in cases {
+                let victim = folder(&format!("{scanned}/it is %here"));
+                assert_eq!(refusals(Path::new(scanned), &victim, Mode::RecycleBin), Vec::<String>::new());
+                assert!(!victim.exists() && intact(trash.join("files/it is %here")), "{trash:?}");
+
+                let ours: Vec<_> = trash::os_limited::list()
+                    .unwrap()
+                    .into_iter()
+                    .filter(|i| i.original_path() == victim)
+                    .collect();
+                assert_eq!(ours.len(), 1, "{trash:?}");
+                trash::os_limited::restore_all(ours).unwrap();
+                assert!(intact(&victim));
+            }
+        }
+
+        /// Run as root by the safety script.
+        #[test]
+        #[ignore = "needs to run as root"]
+        fn root_nothing_can_be_deleted() {
+            assert!(platform::is_elevated(), "not running as root");
+            let dir = tempfile::tempdir().unwrap();
+            let victim = dir.path().join("folder");
+            create_dir_all(&victim).unwrap();
+            write(victim.join("f"), b"precious").unwrap();
+            for mode in [Mode::Permanent, Mode::RecycleBin] {
+                let said = refusals(dir.path(), &victim, mode);
+                assert!(said[0].contains("root"), "{said:?}");
+                assert!(intact(&victim));
+            }
+        }
     }
 }

@@ -6,7 +6,7 @@
 
 **See what fills your drives, and delete what you don't need.**
 
-[![Release](https://img.shields.io/github/v/release/hamidreza2005/rusty-cleanup?label=release)](https://github.com/hamidreza2005/rusty-cleanup/releases) ![Windows and Linux](https://img.shields.io/badge/runs_on-Windows_%7C_Linux_(view_only)-2670d4) ![Written in Rust](https://img.shields.io/badge/written_in-Rust-b7410e) [![MIT license](https://img.shields.io/badge/license-MIT-3da639)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/hamidreza2005/rusty-cleanup?label=release)](https://github.com/hamidreza2005/rusty-cleanup/releases) ![Windows and Linux](https://img.shields.io/badge/runs_on-Windows_%7C_Linux-2670d4) ![Written in Rust](https://img.shields.io/badge/written_in-Rust-b7410e) [![MIT license](https://img.shields.io/badge/license-MIT-3da639)](LICENSE)
 
 [Download](#download) · [Features](#features) · [Safety](#safety) · [Contributing](CONTRIBUTING.md)
 
@@ -47,11 +47,11 @@ Get the latest version from the [**releases page**](https://github.com/hamidreza
 | System | File | How to run it |
 |---|---|---|
 | Windows 10 and 11 | `…-windows-x86_64.exe` | Open it. There is nothing to install. |
-| Linux, view only | `…-x86_64.AppImage` | `chmod +x` the file, then open it. |
-| Ubuntu 22.04+, Debian 12+, view only | `…_amd64.deb` | `sudo apt install ./rusty-cleanup_*_amd64.deb` |
+| Linux | `…-x86_64.AppImage` | `chmod +x` the file, then open it. |
+| Ubuntu 22.04+, Debian 12+ | `…_amd64.deb` | `sudo apt install ./rusty-cleanup_*_amd64.deb` |
 
 > [!NOTE]
-> **On Linux the app can only look for now.** Deleting is switched off until it is safe with several mounted disks. The [plan](docs/superpowers/specs/2026-12-29-linux-support-design.md) says what is left to do.
+> **On Linux, files can only be moved to the Trash for now.** Deleting permanently and emptying the Trash aren't in the app yet, so you free the space from your Files app. The [plan](docs/superpowers/specs/2026-12-29-linux-support-design.md) says what is left to do.
 
 Windows may say *"Windows protected your PC"* the first time, because the program isn't signed. Click **More info**, then **Run anyway**. Every release has a `SHA256SUMS.txt` to check the file against.
 

@@ -157,7 +157,12 @@ pub fn bold(text: impl Into<String>) -> RichText {
 
 /// The one thing a screen is for.
 pub fn primary(text: &str) -> Button<'_> {
-    Button::new(bold(text).color(Color32::WHITE)).fill(PRIMARY).stroke(Stroke::NONE)
+    primary_with(bold(text).color(Color32::WHITE))
+}
+
+/// [`primary`] with text that is already styled.
+pub fn primary_with<'a>(text: impl Into<egui::WidgetText>) -> Button<'a> {
+    Button::new(text.into()).fill(PRIMARY).stroke(Stroke::NONE)
 }
 
 /// A button whose click can't be undone.

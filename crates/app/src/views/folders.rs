@@ -154,12 +154,15 @@ impl FoldersView {
                             data.tree.name(id).to_string()
                         };
                         let mut text = RichText::new(name);
-                        if node.is_link() || node.is_unreadable() {
+                        if node.is_link() || node.is_mount() || node.is_unreadable() {
                             text = text.weak();
                         }
+                        let text = super::on_screen(ui, text);
                         let label = ui.add(egui::Label::new(text).truncate().selectable(false));
                         if node.is_link() {
                             label.on_hover_text("A link to somewhere else. Its target is not counted here.");
+                        } else if node.is_mount() {
+                            label.on_hover_text("Another drive or shared folder. Scan it on its own to see inside.");
                         } else if node.is_unreadable() {
                             label.on_hover_text("This folder couldn't be read, so its size is incomplete.");
                         } else if node.is_cloud() {

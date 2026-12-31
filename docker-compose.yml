@@ -22,6 +22,31 @@ services:
       HOME: /tmp
     command: cargo test --locked --workspace
 
+  # docker compose run --rm safety    deletion tests on made-up disks
+  safety:
+    extends: dev
+    # Root only prepares the disks. The tests run as you.
+    user: root
+    environment:
+      TEST_UID: ${UID:-1000}
+      TEST_GID: ${GID:-1000}
+      HOME: /fake/home
+    # Disks in memory, some connected inside others.
+    tmpfs: !override
+      - /fake:mode=1777
+      - /fake/victim/nas:mode=1777
+      - /fake/data:mode=0755
+      - /fake/linked:mode=1777
+      - /fake/usb:mode=1777
+      - /fake/shared:mode=1777
+    # The last two are folders of one disk, one connected inside the other.
+    volumes: !override
+      - .:/src:ro
+      - ${RC_CACHE:-cache}:/cache
+      - /fake2/pool
+      - /fake2/pool/victim/bound
+    command: sh packaging/linux/safety-tests.sh
+
   # docker compose run --rm packages    AppImage and .deb, the result is in dist/
   packages:
     extends: dev

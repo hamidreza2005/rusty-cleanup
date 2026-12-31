@@ -318,7 +318,7 @@ impl App {
         let (ctx, drive, log) = (ctx.clone(), self.bin_drive(), self.log.clone());
         std::thread::spawn(move || {
             let outcome = delete::empty_bin(approval, &log);
-            let error = outcome.error.map(|e| format!("The Recycle Bin could not be emptied: {e}"));
+            let error = outcome.error.map(|e| format!("The {} could not be emptied: {e}", platform::BIN_NAME));
             let not_logged = outcome.not_logged.map(|e| format!("This couldn't be written to the history: {e}"));
             let _ = tx.send((platform::recycle_bin_info(&drive), error.or(not_logged)));
             ctx.request_repaint();

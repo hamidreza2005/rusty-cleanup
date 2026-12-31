@@ -7,7 +7,7 @@ Thanks for helping! One rule comes before all others: **nothing is ever deleted 
 | Place | What it is |
 |---|---|
 | `crates/core` | All the logic, no UI. Anything specific to one operating system is in `src/platform`. |
-| `crates/app` | The window, built with egui. Colours, fonts and buttons are in `src/theme.rs`. |
+| `crates/app` | The window, built with egui. Colours, fonts and buttons are in `src/theme.rs`. Anything that shows a file name goes through `views::on_screen`, or Persian and Arabic come out in the wrong order. |
 | `crates/core/src/rules.toml` | What Suggestions knows |
 | `crates/core/src/limits.rs` | When a deletion counts as big, or too big |
 | `docs/superpowers/specs` | Design notes, including the plan for Linux |
@@ -19,10 +19,11 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-On Linux without Rust, only Docker is needed. The container can't write to the project or to anything else of yours, so tests that delete can't harm it.
+On Linux without Rust, only Docker is needed. The container can't write to the project or to anything else of yours, so tests that delete can't harm it. Run `safety` too after changing anything about deleting, scanning or protected folders.
 
 ```sh
 docker compose run --rm dev    # tests
+docker compose run --rm safety # deletion tests on made-up disks, and on a build as released
 docker compose run --rm dev cargo clippy --locked --workspace --all-targets
 # Check that the Windows code still compiles:
 docker compose run --rm dev cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-gnu

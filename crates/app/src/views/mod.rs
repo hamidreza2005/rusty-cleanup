@@ -1,5 +1,6 @@
 //! Drawing. Views read the app's state and report what the user asked for.
 
+pub mod bidi;
 pub mod delete_dialog;
 pub mod dupes;
 pub mod folders;
@@ -20,6 +21,7 @@ use rusty_cleanup_core::format;
 use rusty_cleanup_core::marks::Marks;
 use rusty_cleanup_core::rules::Verdict;
 
+pub use bidi::{apart, on_screen};
 pub use format::size;
 
 pub const ROW: f32 = 28.0;
@@ -83,7 +85,8 @@ pub fn warn(ui: &mut Ui, text: impl Into<String>) -> egui::Response {
     let color = palette(ui).warning;
     ui.horizontal(|ui| {
         icon(ui, Icon::Letter("!"), color);
-        ui.colored_label(color, text.into())
+        let text = on_screen(ui, RichText::new(text).color(color));
+        ui.label(text)
     })
     .inner
 }
@@ -180,7 +183,8 @@ pub fn file_table(
                 row.col(|ui| mark_box(ui, data, marks, id, actions));
                 row.col(|ui| {
                     badge(ui, data, id);
-                    ui.add(egui::Label::new(data.tree.name(id)).truncate().selectable(false));
+                    let name = on_screen(ui, data.tree.name(id));
+                    ui.add(egui::Label::new(name).truncate().selectable(false));
                 });
                 number(&mut row, size(node.alloc));
                 row.col(|ui| {
@@ -188,7 +192,7 @@ pub fn file_table(
                 });
                 row.col(|ui| {
                     let folder = data.tree.parent(id).map(|p| data.tree.path(p)).unwrap_or_default();
-                    let text = RichText::new(folder.display().to_string()).weak();
+                    let text = on_screen(ui, RichText::new(folder.display().to_string()).weak());
                     ui.add(egui::Label::new(text).truncate().selectable(false));
                 });
                 let r = row.response();
@@ -258,7 +262,8 @@ pub fn rule(ui: &mut Ui) {
 pub fn empty_page<R>(ui: &mut Ui, title: &str, text: &str, more: impl FnOnce(&mut Ui) -> R) -> R {
     ui.vertical_centered(|ui| {
         ui.add_space(ui.available_height() * 0.3);
-        ui.label(bold(title).size(21.0));
+        let title = on_screen(ui, bold(title).size(21.0));
+        ui.label(title);
         ui.weak(text);
         ui.add_space(12.0);
         more(ui)

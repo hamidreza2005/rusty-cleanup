@@ -1,11 +1,11 @@
 //! The left side: drives to scan, pages to open, and the Recycle Bin.
 
-use super::{bar, size};
+use super::{bar, on_screen, size};
 use crate::app::{Action, Tab};
 use crate::theme::{bold, bold_font, palette, quiet};
 use eframe::egui::{self, Align, Layout, RichText, Ui, WidgetInfo, Role, vec2};
 use rusty_cleanup_core::drives::Drive;
-use rusty_cleanup_core::platform::BinInfo;
+use rusty_cleanup_core::platform::{BIN_NAME, BinInfo};
 
 pub struct Sidebar<'a> {
     pub drives: &'a [Drive],
@@ -49,13 +49,15 @@ impl Sidebar<'_> {
 
     fn drive(&self, ui: &mut Ui, d: &Drive, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
-            ui.label(bold(d.mount.display().to_string()));
+            let mount = on_screen(ui, bold(d.mount.display().to_string()));
+            ui.label(mount);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add_enabled(!self.scanning, egui::Button::new("Scan")).clicked() {
                     actions.push(Action::Scan(d.mount.clone()));
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(&d.label).weak()).truncate());
+                    let label = on_screen(ui, RichText::new(&d.label).weak());
+                    ui.add(egui::Label::new(label).truncate());
                 });
             });
         });
@@ -68,7 +70,7 @@ impl Sidebar<'_> {
             inset(ui, |ui| ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label("Recycle Bin");
+                    ui.label(BIN_NAME);
                     ui.weak(RichText::new(size(bin.bytes)).small());
                 })
                 .response

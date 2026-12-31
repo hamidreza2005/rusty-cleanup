@@ -1,4 +1,4 @@
-use super::{HEAD, ROW, file_table, item_menu, number, size, utc_offset, warn};
+use super::{HEAD, ROW, file_table, item_menu, number, on_screen, size, utc_offset, warn};
 use crate::app::{Action, Scanned};
 use eframe::egui::{self, Ui};
 use egui_extras::{Column, TableBuilder};
@@ -96,6 +96,7 @@ impl GrowthView {
                         if g.partial {
                             path += "  (everything else in here)";
                         }
+                        let path = on_screen(ui, path);
                         ui.add(egui::Label::new(path).truncate().selectable(false));
                     });
                     if let Some(id) = still_there {
