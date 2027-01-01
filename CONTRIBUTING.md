@@ -47,7 +47,7 @@ cargo test -p rusty-cleanup readme_pictures -- --ignored
 
 ## Release a new version
 
-1. Raise `version` in `Cargo.toml`, run `cargo check` so `Cargo.lock` follows, and check `packaging/release-notes.md`.
+1. Raise `version` in `Cargo.toml`, run `cargo check` so `Cargo.lock` follows, and update "New in this version" in `packaging/release-notes.md`.
 2. Commit and push. **Only then** make the tag, with the same number, and push it:
 
    ```sh

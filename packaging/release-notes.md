@@ -1,5 +1,12 @@
 See what fills your drives, and delete what you don't need. The app never deletes anything on its own.
 
+## New in this version
+
+- **Linux can move files to the Trash.** They stay on their own drive and can be restored from your Files app. Other drives connected inside a folder are never entered or deleted.
+- **Persian, Arabic and Hebrew names** are shown in the right order.
+- **More folders are protected on Linux**, such as `.config` and `.ssh`, and nothing can be deleted while the app runs as root.
+- The project now has an MIT license.
+
 ## Downloads
 
 | System | File | |

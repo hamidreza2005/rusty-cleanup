@@ -10,7 +10,7 @@ Follows `2026-12-28-rusty-cleanup-design.md`. All rules there still hold, above 
 
 **Top requirement: nobody wipes a disk, or removes a big part of one, by accident.** See "Safety against large accidents". It applies to Windows too, and it wins over convenience.
 
-**Progress:** L0 and L1 are built and pass on Linux (`docker compose run --rm dev`, and `safety` for the cases with several disks). **Linux builds can move things to the Trash. Deleting permanently stays switched off** (`permanent_blocked` in `platform/linux.rs`), and the app can't show or empty the Trash yet (L3). The Windows code type-checks (`x86_64-pc-windows-gnu`), but **its tests have not been run on Windows**. L2 and later are not started. The check results below describe the code before this work.
+**Progress:** L0 and L1 are built and pass on Linux (`docker compose run --rm dev`, and `safety` for the cases with several disks). **Linux builds can move things to the Trash. Deleting permanently stays switched off** (`permanent_blocked` in `platform/linux.rs`), and the app can't show or empty the Trash yet (L3). The tests also pass on Windows (2027-01-01). L2 and later are not started. The check results below describe the code before this work.
 
 ### What was checked (2026-12-29, Rust 1.101 in a Debian trixie container)
 
